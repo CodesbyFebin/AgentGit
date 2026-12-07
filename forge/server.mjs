@@ -1,4 +1,5 @@
 import http from 'node:http';
+import {browse} from './browse.mjs';
 import {spawn,execFileSync} from 'node:child_process';
 import {mkdirSync,existsSync,realpathSync} from 'node:fs';
 import {resolve,join} from 'node:path';
@@ -10,11 +11,12 @@ const hash=x=>createHash('sha256').update(x).digest();
 const valid=x=>/^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$/.test(x);
 const git=(args)=>execFileSync('git',args,{encoding:'utf8',timeout:10000,maxBuffer:1024*1024});
 const json=(res,status,obj)=>{res.writeHead(status,{'content-type':'application/json'});res.end(JSON.stringify(obj));};
-const server=http.createServer((req,res)=>{try{
+const server=http.createServer(async (req,res)=>{try{
 const auth=req.headers.authorization||'';let token='';if(auth.startsWith('Bearer '))token=auth.slice(7);else if(auth.startsWith('Basic '))token=Buffer.from(auth.slice(6),'base64').toString().split(':').slice(1).join(':');
 if(!timingSafeEqual(hash(token),hash(secret))){res.setHeader('WWW-Authenticate','Basic realm="AgentGit"');return json(res,401,{error:'unauthorized'});}
 const url=new URL(req.url,'http://localhost');const parts=url.pathname.split('/').filter(Boolean);
 if(parts[0]==='api'&&parts[1]==='repos'&&parts.length===4&&valid(parts[2])&&valid(parts[3])){const dir=join(root,parts[2],parts[3]+'.git');if(req.method==='PUT'){if(existsSync(dir))return json(res,409,{error:'exists'});mkdirSync(join(root,parts[2]),{recursive:true});git(['init','--bare','--initial-branch=main',dir]);git(['--git-dir='+dir,'config','http.receivepack','true']);git(['--git-dir='+dir,'config','receive.denyNonFastForwards','true']);return json(res,201,{repository:parts.slice(2).join('/')});}if(req.method==='GET'&&existsSync(dir))return json(res,200,{refs:git(['--git-dir='+dir,'for-each-ref','--format=%(objectname) %(refname)']).trim().split('\n').filter(Boolean)});return json(res,404,{error:'not_found'});}
+if(parts.length===5&&parts[0]==='api'&&parts[1]==='repos'&&req.method==='GET'){try{return json(res,200,await browse(root,parts[2],parts[3],parts[4],url.searchParams));}catch{return json(res,400,{error:'repository_query_failed'});}}
 const m=/^\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\/([A-Za-z0-9][A-Za-z0-9_-]{0,63})\.git\/(info\/refs|git-upload-pack|git-receive-pack)$/.exec(url.pathname);if(!m)return json(res,404,{error:'not_found'});
 const dir=join(root,m[1],m[2]+'.git');if(!existsSync(dir)||!realpathSync(dir).startsWith(realpathSync(root)+'/'))return json(res,404,{error:'not_found'});
 if(m[3]==='info/refs'?(req.method!=='GET'||!['git-upload-pack','git-receive-pack'].includes(url.searchParams.get('service'))):req.method!=='POST')return json(res,405,{error:'method_or_service'});
