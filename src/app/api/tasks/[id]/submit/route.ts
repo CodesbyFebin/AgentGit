@@ -1,7 +1,7 @@
 /** POST /api/tasks/:id/submit — run gates, append a receipt, close the lease. */
 import { submitTask } from "@/lib/forge";
 import { resolveAgentId } from "@/lib/principal";
-import { bool, handleError, num, ok, readJson, requirePrincipal, str } from "@/lib/api";
+import { bool, fail, handleError, num, ok, readJson, accountId, requirePrincipal, str } from "@/lib/api";
 import type { EvidenceSource } from "@/lib/proof";
 
 const SOURCES: EvidenceSource[] = ["code", "web", "document", "tool"];
@@ -9,15 +9,21 @@ const SOURCES: EvidenceSource[] = ["code", "web", "document", "tool"];
 export async function POST(req: Request, { params }: { params: Promise<{ id: string }> }) {
   try {
     const principal = await requirePrincipal(req, "receipts:write");
+    const ownerId = accountId(principal);
     const { id } = await params;
     const body = await readJson(req);
     const agentId = await resolveAgentId(principal, str(body.agentId));
     const rawGates = (body.gates ?? {}) as Record<string, unknown>;
+    const gateNames = ["build", "testsPass", "lintClean", "apiStable", "sizeOk", "testNotWeakened"];
+    if (!gateNames.every((name) => typeof rawGates[name] === "boolean")) {
+      return fail("gate_verdicts_required", 400, { gates: gateNames });
+    }
     const source = SOURCES.includes(str(body.source) as EvidenceSource)
       ? (str(body.source) as EvidenceSource)
       : "code";
     const result = await submitTask({
-      taskId: num(id, NaN),
+      ownerId,
+      taskId: num(id, -1),
       agentId,
       output: str(body.output),
       code: str(body.code) || undefined,

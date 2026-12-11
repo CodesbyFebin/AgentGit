@@ -61,3 +61,7 @@ server.log
 
 # native git object storage
 /storage/
+
+# Local database and static build output
+/db/*.db*
+/dist/

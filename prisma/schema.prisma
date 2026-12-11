@@ -83,13 +83,16 @@ model ApiKey {
 // ── Work plane ───────────────────────────────────────────────────
 model Repo {
   id            String   @id @default(cuid())
-  slug          String   @unique
+  slug          String
+  ownerId       String?
   name          String
   defaultBranch String   @default("main")
   headCommit    String?
   createdAt     DateTime @default(now())
 
   tasks Task[]
+
+  @@unique([ownerId, slug])
 }
 
 model Task {
@@ -165,6 +168,7 @@ model Submission {
 /// of the receipt — recomputed on read to verify integrity.
 model Receipt {
   id           Int      @id @default(autoincrement())
+  chainKey     String? // account id, demo:<account id>, or null for archived legacy evidence
   source       String   @default("code") // code | web | document | tool
   taskSpec     String
   code         String
@@ -187,6 +191,7 @@ model Receipt {
   submissions Submission[]
 
   @@index([taskId])
+  @@index([chainKey, id])
 }
 
 // ── Native Git hosting ───────────────────────────────────────────
@@ -314,4 +319,10 @@ model PullRequestReview {
   pull PullRequest @relation(fields: [pullId], references: [id], onDelete: Cascade)
 
   @@index([pullId])
+}
+
+model RateLimit {
+  key       String @id
+  window    Int
+  count     Int
 }

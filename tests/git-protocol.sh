@@ -5,6 +5,7 @@ set -u
 BASE=${BASE:-http://127.0.0.1:3000}
 GHOST=${BASE#http://}   # host:port for git remotes, so BASE=… works everywhere
 WORK=$(mktemp -d)
+trap 'rm -rf "$WORK"' EXIT
 ROOT=$(cd "$(dirname "$0")/.." && pwd)   # project root, wherever the suite lives
 JAR=$WORK/cookies.txt
 pass=0; fail=0
@@ -23,13 +24,13 @@ curl -s -c $JAR -H 'content-type: application/json' \
 OWNER=$(curl -s -b $JAR $BASE/api/auth/me | jq -r .user.name | tr 'A-Z' 'a-z' | sed 's/ /-/g')
 chk "owner handle derived" "$([ -n "$OWNER" ] && echo ok)" ok
 
-KEY=$(curl -s -b $JAR -H 'content-type: application/json' -d "{\"name\":\"git-$SUF\"}" $BASE/api/keys | jq -r .apiKey)
+KEY=$(curl -s -b $JAR -H 'content-type: application/json' -d "{\"name\":\"git-$SUF\",\"scopes\":[\"repo:read\",\"repo:write\"]}" $BASE/api/keys | jq -r .apiKey)
 
 # ── public repository ────────────────────────────────────────────
 curl -s -b $JAR -H 'content-type: application/json' \
   -d "{\"name\":\"$PUB\",\"description\":\"protocol test\",\"visibility\":\"public\"}" $BASE/api/git/repos > $WORK/create.json
 chk "repo created" "$(jq -r .ok $WORK/create.json)" true
-chk "bare repo on disk" "$([ -d "$ROOT/storage/git/$OWNER/$PUB.git" ] && echo yes)" yes
+chk "bare repo on disk" "$([ -d "${AG_GIT_ROOT:-$ROOT/storage/git}/$OWNER/$PUB.git" ] && echo yes)" yes
 
 cd $WORK
 GIT_TERMINAL_PROMPT=0 git clone -q $BASE/$OWNER/$PUB.git pub 2>$WORK/clone.err
@@ -75,7 +76,7 @@ chk "key clone of private repo works" "$([ -d priv-auth/.git ] && echo yes)" yes
 # ── a different user cannot push ─────────────────────────────────
 curl -s -c $WORK/intruder.txt -H 'content-type: application/json' \
   -d "{\"email\":\"intruder-$SUF@example.com\",\"password\":\"intruder12345\",\"name\":\"Intruder\"}" $BASE/api/auth/signup > /dev/null
-IKEY=$(curl -s -b $WORK/intruder.txt -H 'content-type: application/json' -d '{"name":"intruder"}' $BASE/api/keys | jq -r .apiKey)
+IKEY=$(curl -s -b $WORK/intruder.txt -H 'content-type: application/json' -d '{"name":"intruder","scopes":["repo:read","repo:write"]}' $BASE/api/keys | jq -r .apiKey)
 cd $WORK/pub
 printf 'malicious\n' > evil.txt
 git -c user.name="Intruder" -c user.email="i@example.com" add -A

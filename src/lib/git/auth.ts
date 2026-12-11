@@ -79,7 +79,7 @@ export async function accessFor(
   principal: GitPrincipal
 ): Promise<RepoAccess> {
   const role = await roleFor(repo, principal.userId);
-  const read = repo.visibility === "public" || role !== null;
+  const read = repo.visibility === "public" || (role !== null && principal.scopes.includes("repo:read"));
   if (principal.kind !== "key") {
     return { role, read, write: false, reason: read ? undefined : "authentication_required" };
   }

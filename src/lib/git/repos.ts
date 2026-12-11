@@ -1,7 +1,9 @@
 /** Repository lifecycle: create on disk, index in the DB, keep metadata fresh. */
 import { generateKeyPairSync } from "node:crypto";
+import type { GitRepo } from "@prisma/client";
+import { roleFor } from "@/lib/rbac";
 import { db } from "@/lib/db";
-import { GitError, assertName, commitFile, headCommit, initBareRepo, listRefs, repoPath, repoSize } from "@/lib/git/store";
+import { GitError, assertName, commitFile, headCommit, initBareRepo, listRefs, repoSize } from "@/lib/git/store";
 
 export interface CreateRepoInput {
   owner: string;
@@ -61,9 +63,9 @@ export async function getGitRepo(owner: string, name: string) {
   return db.gitRepo.findUnique({ where: { owner_name: { owner, name } } });
 }
 
-export async function listGitRepos(userId?: string) {
+export async function listGitRepos(userId: string) {
   return db.gitRepo.findMany({
-    where: userId ? { createdById: userId } : {},
+    where: { OR: [{ createdById: userId }, { members: { some: { userId } } }] },
     orderBy: { updatedAt: "desc" },
     include: { _count: { select: { receipts: true } } },
   });
@@ -78,15 +80,25 @@ export async function syncMeta(repoId: string) {
   return db.gitRepo.update({ where: { id: repo.id }, data: { headCommit: head, sizeBytes: size } });
 }
 
-export async function repoDetail(owner: string, name: string) {
+export async function getMemberRepo(owner: string, name: string, userId: string) {
   const repo = await getGitRepo(owner, name);
-  if (!repo) throw new GitError("repo_not_found", 404);
-  const refs = await listRefs(owner, name).catch(() => []);
+  if (!repo) return null;
+  const role = await roleFor(repo, userId);
+  return role ? { repo, role } : null;
+}
+
+export function publicRepo<T extends GitRepo>(repo: T) {
+  const { privateKeyPem, diskPath, ...metadata } = repo;
+  return metadata;
+}
+
+export async function repoDetail(repo: GitRepo) {
+  const { owner, name } = repo;
+  const refs = await listRefs(owner, name);
   return {
-    repo,
+    repo: publicRepo(repo),
     refs,
     branches: refs.filter((r) => r.ref.startsWith("refs/heads/")).map((r) => r.ref.replace("refs/heads/", "")),
     tags: refs.filter((r) => r.ref.startsWith("refs/tags/")).map((r) => r.ref.replace("refs/tags/", "")),
-    diskPath: repoPath(owner, name),
   };
 }

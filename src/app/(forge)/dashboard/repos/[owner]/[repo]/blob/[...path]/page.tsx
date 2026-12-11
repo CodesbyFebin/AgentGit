@@ -1,6 +1,7 @@
+import { requireDashboardUser } from "@/lib/auth";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { getGitRepo } from "@/lib/git/repos";
+import { getMemberRepo } from "@/lib/git/repos";
 import { readBlob } from "@/lib/git/store";
 import { Panel } from "@/components/forge/ui";
 
@@ -15,8 +16,10 @@ export default async function BlobPage({
 }) {
   const { owner, repo, path } = await params;
   const { ref } = await searchParams;
-  const row = await getGitRepo(owner, repo);
-  if (!row) notFound();
+  const { id: userId } = await requireDashboardUser();
+  const membership = await getMemberRepo(owner, repo, userId);
+  if (!membership) notFound();
+  const row = membership.repo;
 
   const filePath = path.join("/");
   const branch = ref || row.defaultBranch;

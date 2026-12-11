@@ -1,10 +1,12 @@
+import { requireDashboardUser } from "@/lib/auth";
 import { recentAudit } from "@/lib/audit";
 import { Empty, Panel, timeAgo } from "@/components/forge/ui";
 
 export const dynamic = "force-dynamic";
 
 export default async function AuditPage() {
-  const events = await recentAudit(200);
+  const { id: ownerId } = await requireDashboardUser();
+  const events = await recentAudit(ownerId, 200);
   return (
     <div className="space-y-6">
       <header>

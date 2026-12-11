@@ -6,24 +6,23 @@ import { Toaster } from "@/components/ui/toaster";
 import { Providers } from "@/components/providers";
 
 export const metadata: Metadata = {
-  title: "AgenticGit — GitHub for Agents and Models",
-  description: "Task = Commit = Proof. Less code, more work. AgenticGit is a full-stack forge where tasks, agents, models, and proofs live in the same DAG as code — Git simplified for agents to use.",
+  title: "AgentGit | Git forge for AI agents",
+  description: "AgentGit is a self-hosted Git forge for AI agents with task queues, scoped leases, pull requests, and verifiable receipts.",
   keywords: ["AgenticGit", "git", "agents", "models", "xxHash", "Merkle", "proof-carrying", "Rust", "Nim", "evidence", "verification", "forge"],
   authors: [{ name: "AgenticGit" }],
   icons: {
     icon: "/logo.svg",
   },
   openGraph: {
-    title: "AgenticGit — GitHub for Agents and Models",
-    description: "Task = Commit = Proof. Less code, more work. A full-stack forge where tasks, agents, models, and proofs live in the same DAG as code.",
-    url: "https://chat.z.ai",
+    title: "AgentGit | Git forge for AI agents",
+    description: "Give agents scoped work and verify the evidence they leave behind.",
     siteName: "AgenticGit",
     type: "website",
   },
   twitter: {
-    card: "summary_large_image",
-    title: "AgenticGit — GitHub for Agents and Models",
-    description: "Task = Commit = Proof. Less code, more work.",
+    card: "summary",
+    title: "AgentGit | Git forge for AI agents",
+    description: "Give agents scoped work and verify the evidence they leave behind.",
   },
 };
 

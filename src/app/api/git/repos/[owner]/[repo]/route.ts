@@ -4,9 +4,9 @@ import { requireRole } from "@/lib/rbac";
 import { record } from "@/lib/audit";
 import { readJson, str, num } from "@/lib/api";
 import { logCommits, listTree } from "@/lib/git/store";
-import { getGitRepo, repoDetail } from "@/lib/git/repos";
+import { getGitRepo, getMemberRepo, publicRepo, repoDetail } from "@/lib/git/repos";
 import { GitError, deleteRepo } from "@/lib/git/store";
-import { fail, handleError, ok, requirePrincipal } from "@/lib/api";
+import { fail, handleError, ok, requireAccount, requirePrincipal } from "@/lib/api";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -15,9 +15,11 @@ type Ctx = { params: Promise<{ owner: string; repo: string }> };
 
 export async function GET(req: Request, { params }: Ctx) {
   try {
-    await requirePrincipal(req, "repo:read");
+    const userId = await requireAccount(req, "repo:read");
     const { owner, repo } = await params;
-    const detail = await repoDetail(owner, repo);
+    const membership = await getMemberRepo(owner, repo, userId);
+    if (!membership) return fail("repo_not_found", 404);
+    const detail = await repoDetail(membership.repo);
     const commits = await logCommits(owner, repo, `refs/heads/${detail.repo.defaultBranch}`, 20);
     const tree = await listTree(owner, repo, `refs/heads/${detail.repo.defaultBranch}`);
     return ok({ ...detail, commits, tree });
@@ -34,7 +36,7 @@ export async function DELETE(req: Request, { params }: Ctx) {
     const row = await getGitRepo(owner, repo);
     if (!row) return fail("repo_not_found", 404);
     const userId = principal.kind === "session" ? principal.user.id : principal.userId;
-    if (row.createdById && row.createdById !== userId) return fail("forbidden", 403);
+    await requireRole(row, userId, "admin");
     await deleteRepo(row.owner, row.name);
     await db.gitRepo.delete({ where: { id: row.id } });
     return ok({ deleted: true });
@@ -74,7 +76,7 @@ export async function PATCH(req: Request, { params }: Ctx) {
       target: `${row.owner}/${row.name}`,
       meta: { protectedBranches: updated.protectedBranches, requiredApprovals: updated.requiredApprovals, visibility: updated.visibility },
     });
-    return ok({ repo: updated });
+    return ok({ repo: publicRepo(updated) });
   } catch (e) {
     return handleError(e);
   }

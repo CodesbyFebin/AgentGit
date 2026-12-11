@@ -1,3 +1,4 @@
+import { handleError, requireSession } from "@/lib/api";
 /** POST /api/gitagentic/submit — append an evidence receipt to the chain. */
 import { NextRequest, NextResponse } from "next/server";
 import { submitReceipt } from "@/lib/server-receipts";
@@ -16,6 +17,10 @@ export async function POST(req: NextRequest) {
     ? (rawSource as EvidenceSource)
     : "code";
 
+  if (taskSpec.length + code.length + output.length > 100_000 || (model?.length ?? 0) > 100) {
+    return NextResponse.json({ ok: false, error: "input_too_large" }, { status: 413 });
+  }
+
   if (!taskSpec && !code) {
     return NextResponse.json(
       { ok: false, error: "taskSpec or code is required" },
@@ -24,12 +29,10 @@ export async function POST(req: NextRequest) {
   }
 
   try {
-    const { id, leafHex } = await submitReceipt({ taskSpec, code, output, model, source });
+    const { id: ownerId } = await requireSession(req);
+    const { id, leafHex } = await submitReceipt({ chainKey: `demo:${ownerId}`, taskSpec, code, output, model, source });
     return NextResponse.json({ ok: true, id, leafHex, source });
   } catch (e) {
-    return NextResponse.json(
-      { ok: false, error: String(e) },
-      { status: 500 }
-    );
+    return handleError(e);
   }
 }

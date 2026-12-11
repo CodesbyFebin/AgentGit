@@ -1,3 +1,4 @@
+import { requireDashboardUser } from "@/lib/auth";
 import Link from "next/link";
 import { listAgents, listRepos, listTasks, TASK_STATUSES } from "@/lib/forge";
 import { CreateTaskForm } from "@/components/forge/forms";
@@ -10,11 +11,12 @@ export default async function TasksPage({
 }: {
   searchParams: Promise<{ status?: string }>;
 }) {
+  const { id: ownerId } = await requireDashboardUser();
   const { status = "all" } = await searchParams;
   const [tasks, repos, agents] = await Promise.all([
-    listTasks({ status, limit: 200 }),
-    listRepos(),
-    listAgents(),
+    listTasks(ownerId, { status, limit: 200 }),
+    listRepos(ownerId),
+    listAgents(ownerId),
   ]);
 
   return (

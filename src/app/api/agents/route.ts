@@ -1,15 +1,15 @@
 /** GET /api/agents · POST /api/agents — agent identities + their API keys. */
 import { createAgent, getAgent, listAgents } from "@/lib/forge";
 import { db } from "@/lib/db";
-import { ALL_SCOPES, generateApiKey } from "@/lib/auth";
-import { fail, handleError, ok, readJson, requirePrincipal, str } from "@/lib/api";
+import { AGENT_SCOPES, generateApiKey } from "@/lib/auth";
+import { fail, handleError, ok, readJson, requireAccount, requireSession, str } from "@/lib/api";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: Request) {
   try {
-    await requirePrincipal(req, "agents:read");
-    return ok({ agents: await listAgents() });
+    const ownerId = await requireAccount(req, "agents:read");
+    return ok({ agents: await listAgents(ownerId) });
   } catch (e) {
     return handleError(e);
   }
@@ -18,7 +18,7 @@ export async function GET(req: Request) {
 /** Create an agent and (by default) mint its scoped API key — shown once. */
 export async function POST(req: Request) {
   try {
-    const principal = await requirePrincipal(req, "tasks:write");
+    const { id: ownerId } = await requireSession(req);
     const body = await readJson(req);
     const handle = str(body.handle).trim();
     if (!handle) return fail("handle_required", 400);
@@ -27,7 +27,7 @@ export async function POST(req: Request) {
       name: str(body.name) || undefined,
       model: str(body.model) || undefined,
       pubkey: str(body.pubkey) || undefined,
-      ownerId: principal.kind === "session" ? principal.user.id : principal.userId,
+      ownerId,
     });
 
     let apiKey: string | null = null;
@@ -38,13 +38,13 @@ export async function POST(req: Request) {
           name: `${agent.handle} · default`,
           prefix,
           hash,
-          scopes: ALL_SCOPES.join(","),
+          scopes: AGENT_SCOPES.join(","),
           agentId: agent.id,
         },
       });
       apiKey = plaintext;
     }
-    return ok({ agent: await getAgent(agent.handle), apiKey });
+    return ok({ agent: await getAgent(ownerId, agent.handle), apiKey });
   } catch (e) {
     return handleError(e);
   }

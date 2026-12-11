@@ -1,14 +1,15 @@
 /** GET /api/keys · POST /api/keys — scoped credentials, hashed at rest. */
 import { db } from "@/lib/db";
-import { ALL_SCOPES, generateApiKey, parseScopes, SCOPES } from "@/lib/auth";
-import { fail, handleError, ok, readJson, requirePrincipal, str } from "@/lib/api";
+import { AGENT_SCOPES, generateApiKey, parseScopes, SCOPES } from "@/lib/auth";
+import { fail, handleError, ok, readJson, requireSession, str } from "@/lib/api";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: Request) {
   try {
-    await requirePrincipal(req, "tasks:read");
+    const { id: ownerId } = await requireSession(req);
     const keys = await db.apiKey.findMany({
+      where: { OR: [{ userId: ownerId }, { userId: null, agent: { ownerId } }] },
       orderBy: { createdAt: "desc" },
       include: { agent: { select: { handle: true } }, user: { select: { email: true } } },
     });
@@ -33,12 +34,12 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
-    const principal = await requirePrincipal(req, "tasks:write");
+    const { id: ownerId } = await requireSession(req);
     const body = await readJson(req);
     const name = str(body.name).trim() || "api key";
     const agentId = str(body.agentId) || null;
     if (agentId) {
-      const agent = await db.agent.findUnique({ where: { id: agentId } });
+      const agent = await db.agent.findUnique({ where: { id: agentId, ownerId } });
       if (!agent) return fail("agent_not_found", 404);
     }
     const requested = Array.isArray(body.scopes)
@@ -46,7 +47,7 @@ export async function POST(req: Request) {
       : [];
     const scopes = requested.length
       ? requested.filter((s) => (SCOPES as readonly string[]).includes(s))
-      : ALL_SCOPES;
+      : agentId ? AGENT_SCOPES : ["repo:read"];
     if (scopes.length === 0) return fail("no_valid_scopes", 400, { available: SCOPES });
 
     const { plaintext, prefix, hash } = generateApiKey();
@@ -57,7 +58,7 @@ export async function POST(req: Request) {
         hash,
         scopes: scopes.join(","),
         agentId,
-        userId: principal.kind === "session" ? principal.user.id : principal.userId,
+        userId: ownerId,
       },
     });
     return ok({ apiKey: plaintext, key: { id: key.id, name: key.name, prefix, scopes } });

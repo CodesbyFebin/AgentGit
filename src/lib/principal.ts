@@ -10,7 +10,7 @@ export async function resolveAgentId(principal: Principal, requested?: string): 
   }
   const raw = (requested ?? "").trim();
   if (!raw) throw new ForgeError("agent_required", 400);
-  const agent = await db.agent.findFirst({ where: { OR: [{ id: raw }, { handle: raw }] } });
+  const agent = await db.agent.findFirst({ where: { ownerId: principal.user.id, OR: [{ id: raw }, { handle: raw }] } });
   if (!agent) throw new ForgeError("agent_not_found", 404);
   return agent.id;
 }

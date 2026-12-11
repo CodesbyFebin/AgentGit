@@ -1,12 +1,10 @@
 import Link from "next/link";
-import { redirect } from "next/navigation";
-import { getCurrentUser } from "@/lib/auth";
+import { requireDashboardUser } from "@/lib/auth";
 import { NavLinks, LogoutButton } from "@/components/forge/actions";
 import { APP_VERSION, BUILD_STAMP } from "@/lib/version";
 
 export default async function ForgeLayout({ children }: { children: React.ReactNode }) {
-  const user = await getCurrentUser();
-  if (!user) redirect("/login");
+  const user = await requireDashboardUser();
 
   return (
     <div className="min-h-screen bg-[#0A0A0A] text-[#FAFAFA]">
