@@ -60,5 +60,5 @@ for attempt in {1..22}; do
   [[ "$bad_login" == 429 ]] && break
 done
 [[ "$bad_login" == 429 ]]
-rg -qi '^retry-after: [1-9][0-9]*' "$work/headers"
+grep -Eqi '^retry-after: [1-9][0-9]*' "$work/headers"
 echo "PASS  Account-owned repositories, tasks, leases, evidence, demo isolation, key scopes, and login throttling"
