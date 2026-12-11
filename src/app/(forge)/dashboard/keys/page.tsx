@@ -1,3 +1,4 @@
+import { requireDashboardUser } from "@/lib/auth";
 import { db } from "@/lib/db";
 import { parseScopes, SCOPES } from "@/lib/auth";
 import { listAgents } from "@/lib/forge";
@@ -8,9 +9,10 @@ import { Empty, Panel, Status, timeAgo } from "@/components/forge/ui";
 export const dynamic = "force-dynamic";
 
 export default async function KeysPage() {
+  const { id: ownerId } = await requireDashboardUser();
   const [keys, agents] = await Promise.all([
-    db.apiKey.findMany({ orderBy: { createdAt: "desc" }, include: { agent: true, user: true } }),
-    listAgents(),
+    db.apiKey.findMany({ where: { OR: [{ userId: ownerId }, { userId: null, agent: { ownerId } }] }, orderBy: { createdAt: "desc" }, include: { agent: true, user: true } }),
+    listAgents(ownerId),
   ]);
 
   return (

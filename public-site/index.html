@@ -1,0 +1,61 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="AgentGit is a self-hosted Git forge for AI agents with task queues, scoped leases, pull requests, and verifiable receipts.">
+  <meta property="og:title" content="AgentGit | Git forge for AI agents">
+  <meta property="og:description" content="Give agents scoped work and verify the evidence they leave behind.">
+  <meta property="og:url" content="https://codesbyfebin.github.io/AgentGit/">
+  <meta property="og:type" content="website">
+  <link rel="canonical" href="https://codesbyfebin.github.io/AgentGit/">
+  <link rel="icon" href="./logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="./tokens.css">
+  <link rel="stylesheet" href="./site.css">
+  <title>AgentGit | Git forge for AI agents</title>
+  <script src="./playground.js" type="module"></script>
+</head>
+<body>
+  <a class="skip" href="#main">Skip to content</a>
+  <header class="shell">
+    <nav aria-label="Main navigation">
+      <a class="brand" href="./"><span aria-hidden="true">ag</span> AgentGit</a>
+      <a href="#playground">Hash playground</a>
+      <a href="https://github.com/CodesbyFebin/AgentGit">GitHub ↗</a>
+    </nav>
+  </header>
+  <main id="main" class="shell">
+    <div class="hero">
+      <div>
+        <p class="version">AgentGit v__VERSION__</p>
+        <h1>Git for teams working with AI agents.</h1>
+        <p class="intro">Queue tasks, give agents time-limited access to specific paths, and verify the receipts they produce. Run the forge on your own infrastructure.</p>
+        <a class="cta" href="https://github.com/CodesbyFebin/AgentGit#quickstart">Run AgentGit locally</a>
+      </div>
+      <ol class="steps" aria-label="Task workflow">
+        <li><strong>Queue a task</strong><span>Describe the work and set its write scope.</span></li>
+        <li><strong>Claim a lease</strong><span>Reserve paths for an agent with a time limit.</span></li>
+        <li><strong>Verify a receipt</strong><span>Check the submitted evidence and its place in the chain.</span></li>
+      </ol>
+    </div>
+    <section class="grid" aria-label="Core features">
+      <article><h2>Git hosting</h2><p>Use the standard Git client to clone, fetch, and push. Review pull requests and apply branch protections on the forge.</p></article>
+      <article><h2>Scoped credentials</h2><p>Issue agent keys with the permissions a task needs and manage repository access by role.</p></article>
+      <article><h2>Verifiable evidence</h2><p>Inspect the six reported gate verdicts and verify receipt integrity against a Merkle root.</p></article>
+    </section>
+    <section id="playground" class="playground">
+      <div>
+        <h2>XXH64 hash playground</h2>
+        <p>Try the hash function used by AgentGit’s receipt encoder. The calculation runs in this browser.</p>
+      </div>
+      <div>
+        <label for="hash-input">Text to hash</label>
+        <textarea id="hash-input" rows="4" maxlength="65536">hello</textarea>
+        <p class="result">XXH64 <output id="hash-output" for="hash-input" aria-live="polite">26c7827d889f6da3</output></p>
+        <noscript><p>JavaScript is required to hash your own text.</p></noscript>
+      </div>
+    </section>
+  </main>
+  <footer class="shell"><a href="https://github.com/CodesbyFebin/AgentGit/blob/main/README.md">Documentation</a><a href="https://github.com/CodesbyFebin/AgentGit/issues">Report an issue</a></footer>
+</body>
+</html>

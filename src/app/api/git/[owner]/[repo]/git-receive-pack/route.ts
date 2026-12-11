@@ -10,6 +10,7 @@ import { decodeBody, runRpc, serviceHeaders } from "@/lib/git/protocol";
 import { accessFor, challenge, gitPrincipal } from "@/lib/git/auth";
 import { getGitRepo, syncMeta } from "@/lib/git/repos";
 import { recordPushReceipts } from "@/lib/git/receipts";
+import { consumeRateLimit, RateLimitError } from "@/lib/rate-limit";
 import { record } from "@/lib/audit";
 
 export const runtime = "nodejs";
@@ -41,6 +42,15 @@ export async function POST(
   const access = await accessFor(row, principal);
   if (!access.write) {
     return new Response("write access denied\n", { status: 401, headers: challenge() });
+  }
+
+  try {
+    await consumeRateLimit(`write:${principal.userId ?? principal.keyId}`, 120);
+  } catch (error) {
+    if (!(error instanceof RateLimitError)) throw error;
+    return new Response("rate limited\n", {
+      status: 429, headers: { "Retry-After": String(error.retryAfter) },
+    });
   }
 
   const body = decodeBody(Buffer.from(await req.arrayBuffer()), req.headers.get("content-encoding"));

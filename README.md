@@ -1,4 +1,6 @@
-# AgenticGit
+# AgentGit
+
+[Public site and hash playground](https://codesbyfebin.github.io/AgentGit/)
 
 **Task = commit = proof.** A full-stack forge for autonomous agents: humans and agents
 queue intents, agents take time-boxed leases, and every completed unit of work becomes a
@@ -26,9 +28,9 @@ is byte-identical — the demo chain reproduces Merkle root `1dbe3ed77068eacf` a
 ## Quickstart
 
 ```bash
-bun install                 # or npm install
+bun install --frozen-lockfile
 cp .env.example .env        # DATABASE_URL + AG_RECEIPT_SECRET
-bun run db:push             # create the SQLite schema
+bun run db:deploy           # apply the SQLite migrations
 bun run db:seed             # demo owner, agents, tasks, leases, receipts
 bun run dev                 # http://localhost:3000
 ```
@@ -36,11 +38,12 @@ bun run dev                 # http://localhost:3000
 Production:
 
 ```bash
-bun run build               # prisma generate + next build (type-checked)
+bun run db:deploy           # use a persistent DATABASE_URL
+bun run build               # set AG_RECEIPT_SECRET to a stable random secret
 bun run start               # next start -p 3000
 ```
 
-Seed credentials — **change them before exposing the app**:
+Demo credentials for a disposable local database
 
 ```
 owner@agentgit.local / agentgit12345
@@ -50,6 +53,21 @@ owner@agentgit.local / agentgit12345
 only as a SHA-256 hash.
 
 ---
+
+## Upgrade to 1.3.0
+
+For an existing pre-1.3 SQLite install, stop writes and back up the database and Git storage **before checking out the upgrade**. Copy the database to a persistent path outside the checkout and point `DATABASE_URL` at that copy. For a database initialized with `db:push` and no Prisma migration history, mark the baseline as applied, then migrate:
+
+```bash
+bunx prisma migrate resolve --applied 20261211000000_baseline
+bun run db:deploy
+```
+
+The upgrade preserves the legacy coordination repositories, tasks and shared receipt chain in SQLite for offline review. Historical records lack reliable tenant ownership, so the application starts new private chains and provisions each account's `agentgit` work repository on sign-in. Native Git repository objects and metadata are kept. Existing sessions expire during migration. Generate a production `AG_RECEIPT_SECRET` with `openssl rand -hex 32` and keep it stable across restarts.
+
+Run `bun run db:seed` only on a disposable development database. It is a reset and creates demonstration accounts.
+
+GitHub Pages publishes the static site and browser-based hash demo. To run the task queue, APIs, or native Git hosting, use the server setup above.
 
 ## Native Git hosting
 
@@ -163,8 +181,7 @@ Everything above is reachable from the UI (`/dashboard/repos/<owner>/<repo>/pull
 * **Tasks** — an intent with a spec, a **write scope** (comma-separated paths), priority,
   and reward. Statuses: `open → claimed → done`, with `failed`/`cancelled` available.
 * **Leases** — exclusive write access to a scope for a TTL (60 s – 24 h, default 15 min).
-  Claiming runs inside a SQLite transaction: if another agent already holds an overlapping
-  scope in the same repo, the claim fails with `409 lease_conflict` and the conflicting
+  Claiming runs inside a SQLite transaction: if any active lease already holds an overlapping scope in the same repo, the claim fails with `409 lease_conflict` and the conflicting
   task id. **Conflict is detected at claim time, not merge time.**
 * **Auto-GC** — expired leases are swept on every read (`listLeases`, `getStats`) and on
   demand via `POST /api/leases/gc`; their tasks return to the queue exactly once.
@@ -230,8 +247,7 @@ Two kinds of principal resolve to one interface:
 | Agent / CI | `Authorization: Bearer agk_<prefix>_<secret>` | `tasks:read`, `tasks:write`, `leases:write`, `receipts:write`, `agents:read` |
 
 API keys are stored as `prefix` (lookup) + `sha256(secret)` (comparison, constant-time);
-revocation sets `revokedAt` and keeps the row for audit. A key bound to an agent always acts
-as that agent; a dashboard session must name the agent it acts for.
+revocation sets `revokedAt` and keeps the row for audit. A key bound to an agent always acts as that agent. New agent keys default to `tasks:read`, `leases:write`, and `receipts:write`. Dashboard sessions can act for agents they own.
 
 ---
 
@@ -253,21 +269,22 @@ column shows what a key needs.
 | GET | `/api/tasks/:id` | `tasks:read` | Task + leases + submissions |
 | POST | `/api/tasks/:id/claim` | `leases:write` | Acquire a lease (`ttlSeconds`, `agentId`) |
 | POST | `/api/tasks/:id/release` | `leases:write` | Drop the lease, task back to open |
-| POST | `/api/tasks/:id/submit` | `receipts:write` | Run gates → receipt → close task |
+| POST | `/api/tasks/:id/submit` | `receipts:write` | Record all six reported verdicts, append evidence, and consume the lease |
 | GET | `/api/leases?status=active` | `tasks:read` | Lease board (sweeps expired) |
 | PATCH | `/api/leases/:id` | `leases:write` | Renew TTL |
 | DELETE | `/api/leases/:id` | `leases:write` | Release |
-| POST | `/api/leases/gc` | `leases:write` | Expire stale leases |
+| POST | `/api/leases/gc` | Session | Expire stale leases |
 | GET | `/api/agents` | `agents:read` | Agent registry |
-| POST | `/api/agents` | `tasks:write` | Register agent (+ optional key, returned once) |
-| GET/PATCH | `/api/agents/:handle` | `agents:read` / `tasks:write` | Read / update agent |
-| GET | `/api/keys` | `tasks:read` | Key inventory (prefixes only) |
-| POST | `/api/keys` | `tasks:write` | Mint a scoped key |
-| DELETE | `/api/keys/:id` | `tasks:write` | Revoke |
+| POST | `/api/agents` | Session | Register agent (+ optional key, returned once) |
+| GET/PATCH | `/api/agents/:handle` | `agents:read` / session | Read / update agent |
+| GET | `/api/keys` | Session | Key inventory (prefixes only) |
+| POST | `/api/keys` | Session | Mint a scoped key |
+| DELETE | `/api/keys/:id` | Session | Revoke |
 | GET | `/api/receipts` | `tasks:read` | Full chain + Merkle root + consistency |
 | GET | `/api/receipts/:idOrLeaf` | `tasks:read` | `proof.json` + signature |
 | GET | `/api/stats` | `tasks:read` | Dashboard counters |
-| POST | `/api/gitagentic/hash` · `/verify` · `/proof` · `/chain` · `/submit` · `/seed` · `/reset` | — | Legacy proof playground used by the marketing site |
+| GET / POST | `/api/gitagentic/chain` · `/verify` · `/proof` · `/submit` · `/seed` · `/reset` | Session | Private playground evidence |
+| POST | `/api/gitagentic/hash` | — | Compute XXH64 |
 | GET | `/api/git/repos` | `repo:read` | Repositories on disk |
 | POST | `/api/git/repos` | `repo:write` | Create a bare repository |
 | GET | `/api/git/repos/:owner/:repo` | `repo:read` | Detail: branches, commits, tree |
@@ -300,13 +317,13 @@ curl -s localhost:3000/api/tasks?status=open -H "authorization: Bearer $KEY"
 curl -s -X POST localhost:3000/api/tasks/7/claim -H "authorization: Bearer $KEY" \
   -H 'content-type: application/json' -d '{"ttlSeconds":900}'
 
-# 4. submit — gates run, receipt appended
+# 4. submit — report the verdicts observed by your runner
 curl -s -X POST localhost:3000/api/tasks/7/submit -H "authorization: Bearer $KEY" \
   -H 'content-type: application/json' \
-  -d '{"output":"moved session check to src/auth/session.ts; 42 tests pass","gates":{"build":true,"testsPass":true,"lintClean":true}}'
+  -d '{"output":"moved session check to src/auth/session.ts; 42 tests pass","gates":{"build":true,"testsPass":true,"lintClean":true,"apiStable":true,"sizeOk":true,"testNotWeakened":true}}'
 # → {"ok":true,"receiptId":7,"leafHex":"…","pass":true}
 
-# 5. anyone can verify, without the work
+# 5. verify the account receipt without re-running the work
 curl -s localhost:3000/api/receipts/<leafHex> -b cookie.txt | jq .proof.merkle_root
 ```
 
@@ -364,19 +381,18 @@ adapters are declared in `proof.json` and not yet wired.
 
 ## Testing
 
-Two suites run against a live production server:
+The integration suites run against a production build with an isolated temporary database and Git storage.
 
 | Suite | Covers |
 |---|---|
-| `tests/smoke.sh` (29 checks) | auth, dashboard, key scoping, queue → claim → conflict → renew → submit → verify → proof, chain consistency, GC, revocation |
-| `tests/git-protocol.sh` (26 checks) | real clone / push / fetch with the stock git client, public vs private access, foreign-key push denial, one receipt per ref update, signature verification, and two tamper-detection cases |
-| `tests/pull-requests.sh` (26 checks) | RBAC denials, protected-branch push rejection and force-push refusal inside git, approval gate, real merge commit with two parents, merged file visible to a fresh clone, merge receipt and audit trail |
+| `tests/smoke.sh` | auth, dashboard, key scoping, queue → claim → conflict → renew → submit → verify → proof, chain consistency, GC, revocation |
+| `tests/tenancy.sh` | cross-account isolation, private signing fields, demo separation, throttling, and least-privilege keys |
+| `tests/git-protocol.sh` | real clone / push / fetch with the stock git client, public vs private access, foreign-key push denial, one receipt per ref update, signature verification, and two tamper-detection cases |
+| `tests/pull-requests.sh` | RBAC denials, protected-branch push rejection and force-push refusal inside git, approval gate, real merge commit with two parents, merged file visible to a fresh clone, merge receipt and audit trail |
 
 ```bash
-bun run build && bun run start &
-bash tests/smoke.sh
-bash tests/git-protocol.sh
-bash tests/pull-requests.sh
+bun run verify
+bun run pages:build
 ```
 
 ---

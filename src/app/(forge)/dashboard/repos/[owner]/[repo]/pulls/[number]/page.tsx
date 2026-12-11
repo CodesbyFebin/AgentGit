@@ -1,6 +1,7 @@
+import { requireDashboardUser } from "@/lib/auth";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { getGitRepo } from "@/lib/git/repos";
+import { getMemberRepo } from "@/lib/git/repos";
 import { pullDetail } from "@/lib/git/pullrequests";
 import { MergeControls, ReviewControls } from "@/components/forge/pulls";
 import { Panel, Status, timeAgo } from "@/components/forge/ui";
@@ -13,8 +14,10 @@ export default async function PullPage({
   params: Promise<{ owner: string; repo: string; number: string }>;
 }) {
   const { owner, repo, number } = await params;
-  const row = await getGitRepo(owner, repo);
-  if (!row) notFound();
+  const { id: userId } = await requireDashboardUser();
+  const membership = await getMemberRepo(owner, repo, userId);
+  if (!membership) notFound();
+  const row = membership.repo;
 
   let detail: Awaited<ReturnType<typeof pullDetail>>;
   try {

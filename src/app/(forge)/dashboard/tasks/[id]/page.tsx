@@ -1,3 +1,4 @@
+import { requireDashboardUser } from "@/lib/auth";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { getTask, listAgents } from "@/lib/forge";
@@ -9,15 +10,16 @@ import { Panel, Status, timeAgo } from "@/components/forge/ui";
 export const dynamic = "force-dynamic";
 
 export default async function TaskDetailPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id: ownerId } = await requireDashboardUser();
   const { id } = await params;
   let task;
   try {
-    task = await getTask(Number(id));
+    task = await getTask(ownerId, Number(id));
   } catch (e) {
     if (e instanceof ForgeError) notFound();
     throw e;
   }
-  const agents = await listAgents();
+  const agents = await listAgents(ownerId);
   const activeLease = task.leases.find((l) => l.status === "active") ?? null;
 
   return (

@@ -1,3 +1,4 @@
+import { requireDashboardUser } from "@/lib/auth";
 import Link from "next/link";
 import { getStats, listAgents, listLeases, listTasks } from "@/lib/forge";
 import { getChain } from "@/lib/server-receipts";
@@ -6,12 +7,13 @@ import { Empty, Panel, Stat, Status, timeAgo } from "@/components/forge/ui";
 export const dynamic = "force-dynamic";
 
 export default async function OverviewPage() {
+  const { id: ownerId } = await requireDashboardUser();
   const [stats, chain, tasks, leases, agents] = await Promise.all([
-    getStats(),
-    getChain(),
-    listTasks({ limit: 6 }),
-    listLeases("active"),
-    listAgents(),
+    getStats(ownerId),
+    getChain(ownerId),
+    listTasks(ownerId, { limit: 6 }),
+    listLeases(ownerId, "active"),
+    listAgents(ownerId),
   ]);
 
   return (

@@ -1,0 +1,19 @@
+:root {
+  color-scheme: dark;
+  --sf-bg: #0a0a0a;
+  --sf-surface: #151515;
+  --sf-border: #414141;
+  --sf-text: #fafafa;
+  --sf-muted: #b0b0b0;
+  --sf-hazard: #ffe600;
+  --sf-focus: #ffe600;
+  --sf-on-hazard: #0a0a0a;
+  --sf-space-1: 0.25rem;
+  --sf-space-2: 0.5rem;
+  --sf-space-3: 0.75rem;
+  --sf-space-4: 1rem;
+  --sf-space-6: 1.5rem;
+  --sf-space-8: 2rem;
+  --sf-space-12: 3rem;
+  --sf-space-16: 4rem;
+}

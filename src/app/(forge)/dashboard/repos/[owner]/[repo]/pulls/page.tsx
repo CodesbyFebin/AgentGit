@@ -1,6 +1,7 @@
+import { requireDashboardUser } from "@/lib/auth";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { getGitRepo } from "@/lib/git/repos";
+import { getMemberRepo } from "@/lib/git/repos";
 import { listPullRequests } from "@/lib/git/pullrequests";
 import { listRefs } from "@/lib/git/store";
 import { OpenPullForm } from "@/components/forge/pulls";
@@ -10,8 +11,10 @@ export const dynamic = "force-dynamic";
 
 export default async function PullsPage({ params }: { params: Promise<{ owner: string; repo: string }> }) {
   const { owner, repo } = await params;
-  const row = await getGitRepo(owner, repo);
-  if (!row) notFound();
+  const { id: userId } = await requireDashboardUser();
+  const membership = await getMemberRepo(owner, repo, userId);
+  if (!membership) notFound();
+  const row = membership.repo;
 
   const pulls = await listPullRequests(row.id);
   const branches = (await listRefs(owner, repo))

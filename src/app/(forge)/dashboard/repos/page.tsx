@@ -1,6 +1,5 @@
 import Link from "next/link";
-import { db } from "@/lib/db";
-import { getCurrentUser } from "@/lib/auth";
+import { requireDashboardUser } from "@/lib/auth";
 import { listGitRepos } from "@/lib/git/repos";
 import { ownerHandle } from "@/lib/git/auth";
 import { CreateRepoForm } from "@/components/forge/git";
@@ -9,9 +8,9 @@ import { Empty, Panel, Stat, Status, timeAgo } from "@/components/forge/ui";
 export const dynamic = "force-dynamic";
 
 export default async function ReposPage() {
-  const user = await getCurrentUser();
-  const repos = user ? await listGitRepos(user.id) : [];
-  const receipts = await db.gitReceipt.count();
+  const user = await requireDashboardUser();
+  const repos = await listGitRepos(user.id);
+  const receipts = repos.reduce((sum, repo) => sum + repo._count.receipts, 0);
   const totalBytes = repos.reduce((sum, r) => sum + r.sizeBytes, 0);
 
   return (

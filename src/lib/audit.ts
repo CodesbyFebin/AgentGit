@@ -25,6 +25,6 @@ export async function record(input: AuditInput) {
   }
 }
 
-export async function recentAudit(limit = 100) {
-  return db.auditEvent.findMany({ orderBy: { createdAt: "desc" }, take: limit });
+export async function recentAudit(ownerId: string, limit = 100) {
+  return db.auditEvent.findMany({ where: { actorType: "user", actorId: ownerId }, orderBy: { createdAt: "desc" }, take: limit });
 }

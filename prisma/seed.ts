@@ -6,29 +6,33 @@
  *   bun prisma/seed.ts
  */
 import { db } from "../src/lib/db";
-import { hashPassword, generateApiKey, ALL_SCOPES } from "../src/lib/auth";
+import { hashPassword, generateApiKey, AGENT_SCOPES } from "../src/lib/auth";
 import { claimTask, createAgent, createTask, ensureRepo, expireLeases, submitTask } from "../src/lib/forge";
 import { createGitRepo } from "../src/lib/git/repos";
 import { setMemberRole } from "../src/lib/rbac";
 import { createPullRequest, addReview } from "../src/lib/git/pullrequests";
 import { commitFile, deleteRepo, headCommit, listRefs, repoPath } from "../src/lib/git/store";
 import { recordPushReceipts } from "../src/lib/git/receipts";
+import { passAllGates } from "../src/lib/gitagentic";
 import { seedDemo } from "../src/lib/server-receipts";
 
 const OWNER_EMAIL = "owner@agentgit.local";
 const OWNER_PASSWORD = "agentgit12345";
 
 async function main() {
+  if (process.env.NODE_ENV === "production") {
+    throw new Error("Demo seeding is intended for a disposable database");
+  }
   console.log("→ resetting coordination plane");
   await db.submission.deleteMany({});
   await db.lease.deleteMany({});
+  await db.receipt.deleteMany({});
   await db.task.deleteMany({});
   await db.apiKey.deleteMany({});
   await db.agent.deleteMany({});
   await db.repo.deleteMany({});
   await db.session.deleteMany({});
   await db.user.deleteMany({});
-  await seedDemo();
 
   const owner = await db.user.create({
     data: {
@@ -38,9 +42,10 @@ async function main() {
       role: "owner",
     },
   });
+  await seedDemo(owner.id);
   console.log(`→ owner ${OWNER_EMAIL} / ${OWNER_PASSWORD}`);
 
-  const repo = await ensureRepo({ slug: "agentgit", name: "agentgit", defaultBranch: "main" });
+  const repo = await ensureRepo({ ownerId: owner.id, slug: "agentgit", name: "agentgit", defaultBranch: "main" });
 
   // a real, cloneable repository with two commits and a signed receipt
   const ownerHandle = "forge-owner";
@@ -73,7 +78,7 @@ async function main() {
     data: { headCommit: head },
   });
   console.log(`→ repository ${ownerHandle}/demo at ${repoPath(ownerHandle, "demo")}`);
-  const second = await ensureRepo({ slug: "chronicler", name: "chronicler" });
+  const second = await ensureRepo({ ownerId: owner.id, slug: "chronicler", name: "chronicler" });
 
   const agentSpecs = [
     { handle: "claude-prism-01", model: "qwen3:8b" },
@@ -85,7 +90,7 @@ async function main() {
     const agent = await createAgent({ ...spec, ownerId: owner.id });
     const { plaintext, prefix, hash } = generateApiKey();
     await db.apiKey.create({
-      data: { name: `${agent.handle} · default`, prefix, hash, scopes: ALL_SCOPES.join(","), agentId: agent.id },
+      data: { name: `${agent.handle} · default`, prefix, hash, scopes: AGENT_SCOPES.join(","), agentId: agent.id },
     });
     agents.push(agent);
     console.log(`→ agent ${agent.handle}  key ${plaintext}`);
@@ -134,33 +139,35 @@ async function main() {
     },
   ];
   const created: Awaited<ReturnType<typeof createTask>>[] = [];
-  for (const t of tasks) created.push(await createTask({ ...t, createdById: owner.id }));
+  for (const t of tasks) created.push(await createTask({ ...t, ownerId: owner.id }));
   console.log(`→ ${created.length} tasks queued`);
 
   // Worked example: one agent claims + submits two tasks → two new receipts.
   const [first, secondTask, third] = created;
-  await claimTask({ taskId: first.id, agentId: agents[0].id, ttlSeconds: 900 });
+  await claimTask({ ownerId: owner.id, taskId: first.id, agentId: agents[0].id, ttlSeconds: 900 });
   const r1 = await submitTask({
+    ownerId: owner.id,
     taskId: first.id,
     agentId: agents[0].id,
     output:
       "moved requireSession() into src/auth/session.ts; api/tasks/* now import it. build ok, 42 tests pass, lint clean.",
-    gates: { build: true, testsPass: true, lintClean: true },
+    gates: passAllGates(),
     model: "qwen3:8b",
   });
 
-  await claimTask({ taskId: secondTask.id, agentId: agents[1].id, ttlSeconds: 900 });
+  await claimTask({ ownerId: owner.id, taskId: secondTask.id, agentId: agents[1].id, ttlSeconds: 900 });
   const r2 = await submitTask({
+    ownerId: owner.id,
     taskId: secondTask.id,
     agentId: agents[1].id,
     output: "snapshot archived: 412 KB html → 38 KB text, tree hash anchored as a web receipt.",
-    gates: { build: true, testsPass: true, lintClean: true },
+    gates: passAllGates(),
     model: "qwen3:32b",
     source: "web",
   });
 
   // A task held under an active lease, to show the lease plane in the UI.
-  await claimTask({ taskId: third.id, agentId: agents[2].id, ttlSeconds: 1800 });
+  await claimTask({ ownerId: owner.id, taskId: third.id, agentId: agents[2].id, ttlSeconds: 1800 });
 
   // ── RBAC + a worked pull request ───────────────────────────────
   const maintainer = await db.user.create({
@@ -190,7 +197,7 @@ async function main() {
   await addReview({ repo: (await db.gitRepo.findUnique({ where: { id: gitRepo.id } }))!, number: pr.number, reviewerId: maintainer.id, state: "approved", body: "Looks good." });
   console.log(`→ pull request #${pr.number} open with 1 approval (maintainer@agentgit.local / agentgit12345)`);
 
-  await expireLeases();
+  await expireLeases(owner.id);
   const counts = {
     users: await db.user.count(),
     agents: await db.agent.count(),

@@ -1,6 +1,7 @@
+import { requireDashboardUser } from "@/lib/auth";
 import Link from "next/link";
 import { notFound } from "next/navigation";
-import { getGitRepo, repoDetail } from "@/lib/git/repos";
+import { getMemberRepo, repoDetail } from "@/lib/git/repos";
 import { GitError, logCommits, listTree } from "@/lib/git/store";
 import { listReceipts } from "@/lib/git/receipts";
 import { listPullRequests } from "@/lib/git/pullrequests";
@@ -13,12 +14,14 @@ export const dynamic = "force-dynamic";
 
 export default async function RepoPage({ params }: { params: Promise<{ owner: string; repo: string }> }) {
   const { owner, repo } = await params;
-  const row = await getGitRepo(owner, repo);
-  if (!row) notFound();
+  const { id: userId } = await requireDashboardUser();
+  const membership = await getMemberRepo(owner, repo, userId);
+  if (!membership) notFound();
+  const row = membership.repo;
 
   let detail: Awaited<ReturnType<typeof repoDetail>> | null = null;
   try {
-    detail = await repoDetail(owner, repo);
+    detail = await repoDetail(row);
   } catch (e) {
     if (!(e instanceof GitError)) throw e;
   }

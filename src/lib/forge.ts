@@ -9,7 +9,6 @@
 import { db } from "@/lib/db";
 import { submitReceipt } from "@/lib/server-receipts";
 import { gateBitmask, gatesPassed, type GateVerdict } from "@/lib/gitagentic";
-import { signLeaf } from "@/lib/auth";
 import type { EvidenceSource } from "@/lib/proof";
 
 export class ForgeError extends Error {
@@ -54,16 +53,16 @@ export function scopesOverlap(a: string, b: string): boolean {
 }
 
 // ── repos ────────────────────────────────────────────────────────
-export async function listRepos() {
-  return db.repo.findMany({ orderBy: { createdAt: "asc" }, include: { _count: { select: { tasks: true } } } });
+export async function listRepos(ownerId: string) {
+  return db.repo.findMany({ where: { ownerId }, orderBy: { createdAt: "asc" }, include: { _count: { select: { tasks: true } } } });
 }
 
-export async function ensureRepo(input: { slug?: string; name: string; defaultBranch?: string }) {
+export async function ensureRepo(input: { ownerId: string; slug?: string; name: string; defaultBranch?: string }) {
   const slug = slugify(input.slug || input.name) || "repo";
-  const existing = await db.repo.findUnique({ where: { slug } });
-  if (existing) return existing;
-  return db.repo.create({
-    data: { slug, name: input.name, defaultBranch: input.defaultBranch || "main" },
+  return db.repo.upsert({
+    where: { ownerId_slug: { ownerId: input.ownerId, slug } },
+    update: {},
+    create: { ownerId: input.ownerId, slug, name: input.name, defaultBranch: input.defaultBranch || "main" },
   });
 }
 
@@ -73,7 +72,7 @@ export async function createAgent(input: {
   name?: string;
   model?: string;
   pubkey?: string;
-  ownerId?: string | null;
+  ownerId: string;
 }) {
   const handle = slugify(input.handle);
   if (!handle) throw new ForgeError("invalid_handle", 400);
@@ -85,13 +84,14 @@ export async function createAgent(input: {
       name: input.name?.trim() || handle,
       model: input.model?.trim() || "qwen3:8b",
       pubkey: input.pubkey?.trim() || null,
-      ownerId: input.ownerId ?? null,
+      ownerId: input.ownerId,
     },
   });
 }
 
-export async function listAgents() {
+export async function listAgents(ownerId: string) {
   return db.agent.findMany({
+    where: { ownerId },
     orderBy: { createdAt: "asc" },
     include: {
       _count: { select: { claimed: true, leases: true, submissions: true } },
@@ -99,12 +99,12 @@ export async function listAgents() {
   });
 }
 
-export async function getAgent(handle: string) {
+export async function getAgent(ownerId: string, handle: string) {
   return db.agent.findUnique({
-    where: { handle },
+    where: { handle, ownerId },
     include: {
       _count: { select: { claimed: true, leases: true, submissions: true } },
-      leases: { where: { status: "active" }, include: { task: true } },
+      leases: { where: { status: "active", task: { repo: { ownerId } } }, include: { task: true } },
     },
   });
 }
@@ -118,18 +118,16 @@ export async function createTask(input: {
   scope?: string;
   priority?: number;
   reward?: number;
-  createdById?: string | null;
+  ownerId: string;
 }) {
   if (!input.title?.trim()) throw new ForgeError("title_required", 400);
   if (!input.spec?.trim()) throw new ForgeError("spec_required", 400);
-  let repoId = input.repoId;
-  if (!repoId) {
-    const slug = slugify(input.repoSlug || "default");
-    const repo = await db.repo.findUnique({ where: { slug } });
-    if (!repo) throw new ForgeError("repo_not_found", 404, { slug });
-    repoId = repo.id;
-  }
-  const repo = await db.repo.findUnique({ where: { id: repoId } });
+  const repo = await db.repo.findFirst({
+    where: {
+      ownerId: input.ownerId,
+      ...(input.repoId ? { id: input.repoId } : { slug: slugify(input.repoSlug || "agentgit") }),
+    },
+  });
   if (!repo) throw new ForgeError("repo_not_found", 404);
   return db.task.create({
     data: {
@@ -139,7 +137,7 @@ export async function createTask(input: {
       scope: parseScope(input.scope).join(","),
       priority: clampPriority(input.priority),
       reward: Math.max(0, Math.floor(input.reward ?? 0)),
-      createdById: input.createdById ?? null,
+      createdById: input.ownerId,
     },
   });
 }
@@ -156,15 +154,15 @@ export interface TaskFilter {
   limit?: number;
 }
 
-export async function listTasks(filter: TaskFilter = {}) {
-  const where: Record<string, unknown> = {};
+export async function listTasks(ownerId: string, filter: TaskFilter = {}) {
+  const where: Record<string, unknown> = { repo: { ownerId } };
   if (filter.status && filter.status !== "all") where.status = filter.status;
   if (filter.repoId) where.repoId = filter.repoId;
   if (filter.agentId) where.claimedByAgentId = filter.agentId;
   return db.task.findMany({
     where,
     orderBy: [{ priority: "asc" }, { createdAt: "desc" }],
-    take: filter.limit ?? 100,
+    take: Math.min(200, Math.max(1, Math.trunc(filter.limit ?? 100))),
     include: {
       repo: true,
       agent: true,
@@ -174,9 +172,10 @@ export async function listTasks(filter: TaskFilter = {}) {
   });
 }
 
-export async function getTask(id: number) {
-  const task = await db.task.findUnique({
-    where: { id },
+export async function getTask(ownerId: string, id: number) {
+  if (!Number.isSafeInteger(id) || id < 1) throw new ForgeError("task_not_found", 404);
+  const task = await db.task.findFirst({
+    where: { id, repo: { ownerId } },
     include: {
       repo: true,
       agent: true,
@@ -192,20 +191,21 @@ export async function getTask(id: number) {
 /**
  * Claim a task: create a TTL-bounded lease, flip the task to `claimed`.
  * Refuses when the task is not open, or when another agent holds an
- * overlapping write scope in the same repo.
+ * overlapping write scope in the same repo. This also applies to the same agent.
  */
 export async function claimTask(input: {
+  ownerId: string;
   taskId: number;
   agentId: string;
   ttlSeconds?: number;
 }) {
   const ttl = Math.min(MAX_TTL, Math.max(MIN_TTL, Math.floor(input.ttlSeconds ?? 900)));
   return db.$transaction(async (tx) => {
-    const task = await tx.task.findUnique({ where: { id: input.taskId } });
+    const task = await tx.task.findFirst({ where: { id: input.taskId, repo: { ownerId: input.ownerId } } });
     if (!task) throw new ForgeError("task_not_found", 404);
     if (task.status !== "open") throw new ForgeError("task_not_open", 409, { status: task.status });
 
-    const agent = await tx.agent.findUnique({ where: { id: input.agentId } });
+    const agent = await tx.agent.findUnique({ where: { id: input.agentId, ownerId: input.ownerId } });
     if (!agent) throw new ForgeError("agent_not_found", 404);
     if (agent.status !== "active") throw new ForgeError("agent_inactive", 409, { status: agent.status });
 
@@ -214,7 +214,6 @@ export async function claimTask(input: {
       where: {
         status: "active",
         expiresAt: { gt: now },
-        agentId: { not: input.agentId },
         task: { repoId: task.repoId },
       },
       include: { task: { select: { id: true, title: true, scope: true } } },
@@ -248,9 +247,9 @@ export async function claimTask(input: {
   });
 }
 
-export async function renewLease(input: { leaseId: string; agentId?: string; ttlSeconds?: number }) {
+export async function renewLease(input: { ownerId: string; leaseId: string; agentId?: string; ttlSeconds?: number }) {
   return db.$transaction(async (tx) => {
-    const lease = await tx.lease.findUnique({ where: { id: input.leaseId } });
+    const lease = await tx.lease.findFirst({ where: { id: input.leaseId, task: { repo: { ownerId: input.ownerId } } } });
     if (!lease) throw new ForgeError("lease_not_found", 404);
     if (input.agentId && lease.agentId !== input.agentId) throw new ForgeError("lease_not_yours", 403);
     if (lease.status !== "active") throw new ForgeError("lease_not_active", 409, { status: lease.status });
@@ -267,9 +266,9 @@ export async function renewLease(input: { leaseId: string; agentId?: string; ttl
   });
 }
 
-export async function releaseLease(input: { leaseId: string; agentId?: string }) {
+export async function releaseLease(input: { ownerId: string; leaseId: string; agentId?: string }) {
   return db.$transaction(async (tx) => {
-    const lease = await tx.lease.findUnique({ where: { id: input.leaseId } });
+    const lease = await tx.lease.findFirst({ where: { id: input.leaseId, task: { repo: { ownerId: input.ownerId } } } });
     if (!lease) throw new ForgeError("lease_not_found", 404);
     if (input.agentId && lease.agentId !== input.agentId) throw new ForgeError("lease_not_yours", 403);
     if (lease.status !== "active") throw new ForgeError("lease_not_active", 409, { status: lease.status });
@@ -286,29 +285,25 @@ export async function releaseLease(input: { leaseId: string; agentId?: string })
 }
 
 /** TTL auto-GC: expire stale leases and return their tasks to the queue. */
-export async function expireLeases() {
-  const now = new Date();
-  const stale = await db.lease.findMany({
-    where: { status: "active", expiresAt: { lte: now } },
-    select: { id: true, taskId: true },
-  });
-  if (stale.length === 0) return { expired: 0, tasksReopened: 0 };
-  const ids = stale.map((l) => l.id);
-  const taskIds = stale.map((l) => l.taskId);
-  const [, reopened] = await db.$transaction([
-    db.lease.updateMany({ where: { id: { in: ids } }, data: { status: "expired" } }),
-    db.task.updateMany({
-      where: { id: { in: taskIds }, status: { in: ["claimed", "submitted"] } },
+export async function expireLeases(ownerId: string) {
+  return db.$transaction(async (tx) => {
+    const now = new Date();
+    const where = { status: "active", expiresAt: { lte: now }, task: { repo: { ownerId } } };
+    const stale = await tx.lease.findMany({ where, select: { taskId: true } });
+    if (!stale.length) return { expired: 0, tasksReopened: 0 };
+    const expired = await tx.lease.updateMany({ where, data: { status: "expired" } });
+    const reopened = await tx.task.updateMany({
+      where: { id: { in: stale.map((lease) => lease.taskId) }, status: { in: ["claimed", "submitted"] } },
       data: { status: "open", claimedByAgentId: null },
-    }),
-  ]);
-  return { expired: ids.length, tasksReopened: reopened.count };
+    });
+    return { expired: expired.count, tasksReopened: reopened.count };
+  });
 }
 
-export async function listLeases(status = "active") {
-  await expireLeases();
+export async function listLeases(ownerId: string, status = "active") {
+  await expireLeases(ownerId);
   return db.lease.findMany({
-    where: status === "all" ? {} : { status },
+    where: { task: { repo: { ownerId } }, status: status === "all" ? undefined : status },
     orderBy: { createdAt: "desc" },
     take: 200,
     include: { task: { select: { id: true, title: true, repoId: true } }, agent: true },
@@ -322,6 +317,7 @@ export async function listLeases(status = "active") {
  * still produces evidence — the task just returns to the queue.
  */
 export async function submitTask(input: {
+  ownerId: string;
   taskId: number;
   agentId: string;
   output: string;
@@ -330,93 +326,82 @@ export async function submitTask(input: {
   source?: EvidenceSource;
   gates?: Partial<GateVerdict>;
 }) {
-  const gates: GateVerdict = {
-    build: input.gates?.build ?? true,
-    testsPass: input.gates?.testsPass ?? true,
-    lintClean: input.gates?.lintClean ?? true,
-    apiStable: input.gates?.apiStable ?? true,
-    sizeOk: input.gates?.sizeOk ?? true,
-    testNotWeakened: input.gates?.testNotWeakened ?? true,
-  };
   if (!input.output?.trim()) throw new ForgeError("empty_output", 400);
 
-  const lease = await db.lease.findFirst({
-    where: { taskId: input.taskId, agentId: input.agentId, status: "active" },
-    orderBy: { createdAt: "desc" },
-  });
-  if (!lease) throw new ForgeError("no_active_lease", 409);
-  if (lease.expiresAt.getTime() < Date.now()) {
-    await expireLeases();
-    throw new ForgeError("lease_expired", 409);
-  }
-  const task = await db.task.findUnique({ where: { id: input.taskId } });
-  if (!task) throw new ForgeError("task_not_found", 404);
+  return db.$transaction(async (tx) => {
+    const task = await tx.task.findFirst({ where: { id: input.taskId, repo: { ownerId: input.ownerId } } });
+    if (!task) throw new ForgeError("task_not_found", 404);
+    const lease = await tx.lease.findFirst({
+      where: { taskId: task.id, agentId: input.agentId, status: "active" },
+      orderBy: { createdAt: "desc" },
+    });
+    if (!lease) throw new ForgeError("no_active_lease", 409);
+    if (lease.expiresAt.getTime() <= Date.now()) throw new ForgeError("lease_expired", 409);
 
-  const bitmask = gateBitmask(gates);
-  const pass = gatesPassed(gates);
-  const model = input.model?.trim() || "qwen3:8b";
-
-  const { id: receiptId, leafHex } = await submitReceipt({
-    taskSpec: task.spec,
-    code: input.code?.trim() || input.output,
-    output: input.output,
-    model,
-    source: input.source ?? "code",
-  });
-
-  const signature = signLeaf(leafHex);
-  await db.receipt.update({
-    where: { id: receiptId },
-    data: { taskId: task.id, agentId: input.agentId, signature, gateBitmask: bitmask },
-  });
-
-  const submission = await db.submission.create({
-    data: {
+    const gates: GateVerdict = {
+      build: input.gates?.build === true,
+      testsPass: input.gates?.testsPass === true,
+      lintClean: input.gates?.lintClean === true,
+      apiStable: input.gates?.apiStable === true,
+      sizeOk: input.gates?.sizeOk === true,
+      testNotWeakened: input.gates?.testNotWeakened === true,
+    };
+    const bitmask = gateBitmask(gates);
+    const pass = gatesPassed(gates);
+    const { id: receiptId, leafHex, receipt, signature } = await submitReceipt({
+      chainKey: input.ownerId,
       taskId: task.id,
       agentId: input.agentId,
-      receiptId,
-      commit: (await db.receipt.findUnique({ where: { id: receiptId } }))!.commit,
+      taskSpec: task.spec,
+      code: input.code?.trim() || input.output,
       output: input.output,
-      gateBitmask: bitmask,
-      pass,
-    },
-  });
+      model: input.model?.trim(),
+      source: input.source,
+      gates,
+    }, tx);
 
-  await db.lease.update({ where: { id: lease.id }, data: { status: "consumed" } });
-  await db.task.update({
-    where: { id: task.id },
-    data: {
-      status: pass ? "done" : "open",
-      claimedByAgentId: pass ? input.agentId : null,
-      completedAt: pass ? new Date() : null,
-      resultSummary: pass ? input.output.slice(0, 280) : null,
-    },
-  });
-  await db.agent.update({
-    where: { id: input.agentId },
-    data: {
-      lastSeenAt: new Date(),
-      tokensUsed: { increment: Math.ceil(input.output.length / 4) },
-      reputation: pass
-        ? Math.min(1, (await db.agent.findUnique({ where: { id: input.agentId } }))!.reputation + 0.02)
-        : Math.max(0, (await db.agent.findUnique({ where: { id: input.agentId } }))!.reputation - 0.05),
-    },
-  });
+    const submission = await tx.submission.create({
+      data: {
+        taskId: task.id, agentId: input.agentId, receiptId, commit: receipt.commit,
+        output: input.output, gateBitmask: bitmask, pass,
+      },
+    });
+    await tx.lease.update({ where: { id: lease.id }, data: { status: "consumed" } });
+    await tx.task.update({
+      where: { id: task.id },
+      data: {
+        status: pass ? "done" : "open",
+        claimedByAgentId: pass ? input.agentId : null,
+        completedAt: pass ? new Date() : null,
+        resultSummary: pass ? input.output.slice(0, 280) : null,
+      },
+    });
+    const agent = await tx.agent.findUniqueOrThrow({ where: { id: input.agentId, ownerId: input.ownerId } });
+    await tx.agent.update({
+      where: { id: agent.id },
+      data: {
+        lastSeenAt: new Date(),
+        tokensUsed: { increment: Math.ceil(input.output.length / 4) },
+        reputation: pass ? Math.min(1, agent.reputation + 0.02) : Math.max(0, agent.reputation - 0.05),
+      },
+    });
 
-  return { receiptId, leafHex, signature, pass, gateBitmask: bitmask, submissionId: submission.id };
+    return { receiptId, leafHex, signature, pass, gateBitmask: bitmask, submissionId: submission.id };
+  });
 }
 
 // ── overview ─────────────────────────────────────────────────────
-export async function getStats() {
-  await expireLeases();
+export async function getStats(ownerId: string) {
+  await expireLeases(ownerId);
+  const task = { repo: { ownerId } };
   const [open, claimed, done, agents, activeLeases, receipts, submissions] = await Promise.all([
-    db.task.count({ where: { status: "open" } }),
-    db.task.count({ where: { status: "claimed" } }),
-    db.task.count({ where: { status: "done" } }),
-    db.agent.count(),
-    db.lease.count({ where: { status: "active" } }),
-    db.receipt.count(),
-    db.submission.count(),
+    db.task.count({ where: { ...task, status: "open" } }),
+    db.task.count({ where: { ...task, status: "claimed" } }),
+    db.task.count({ where: { ...task, status: "done" } }),
+    db.agent.count({ where: { ownerId } }),
+    db.lease.count({ where: { task, status: "active" } }),
+    db.receipt.count({ where: { chainKey: ownerId } }),
+    db.submission.count({ where: { task } }),
   ]);
   return { open, claimed, done, agents, activeLeases, receipts, submissions };
 }

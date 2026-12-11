@@ -5,6 +5,7 @@ set -u
 BASE=${BASE:-http://127.0.0.1:3000}
 GHOST=${BASE#http://}   # host:port for git remotes, so BASE=… works everywhere
 W=$(mktemp -d); JAR=$W/owner.txt
+trap 'rm -rf "$W"' EXIT
 pass=0; fail=0
 chk() { if [ "$2" = "$3" ]; then echo "PASS  $1 ($2)"; pass=$((pass+1)); else echo "FAIL  $1 (got '$2' want '$3')"; fail=$((fail+1)); fi; }
 api() { curl -s -b $1 -c $1 -H 'content-type: application/json' "${@:2}"; }
@@ -14,7 +15,7 @@ for i in $(seq 1 40); do [ "$(curl -s -o /dev/null -w '%{http_code}' $BASE/ 2>/d
 SUF=$(date +%s); REPO="rbac-$SUF"
 api $JAR -d '{"email":"owner@agentgit.local","password":"agentgit12345"}' $BASE/api/auth/login > /dev/null
 OWNER=$(curl -s -b $JAR $BASE/api/auth/me | jq -r .user.name | tr 'A-Z' 'a-z' | sed 's/ /-/g')
-OKEY=$(api $JAR -d "{\"name\":\"own-$SUF\"}" $BASE/api/keys | jq -r .apiKey)
+OKEY=$(api $JAR -d "{\"name\":\"own-$SUF\",\"scopes\":[\"repo:read\",\"repo:write\"]}" $BASE/api/keys | jq -r .apiKey)
 api $JAR -d "{\"name\":\"$REPO\",\"visibility\":\"private\"}" $BASE/api/git/repos > /dev/null
 URL=$BASE/$OWNER/$REPO.git
 GIT="GIT_TERMINAL_PROMPT=0"
@@ -22,7 +23,7 @@ GIT="GIT_TERMINAL_PROMPT=0"
 # ── users: maintainer + writer ───────────────────────────────────
 for u in maint writer; do
   api $W/$u.txt -d "{\"email\":\"$u-$SUF@example.com\",\"password\":\"password12345\",\"name\":\"$u\"}" $BASE/api/auth/signup > /dev/null
-  api $W/$u.txt -d "{\"name\":\"$u-$SUF\"}" $BASE/api/keys | jq -r .apiKey > $W/$u.key
+  api $W/$u.txt -d "{\"name\":\"$u-$SUF\",\"scopes\":[\"repo:read\",\"repo:write\"]}" $BASE/api/keys | jq -r .apiKey > $W/$u.key
 done
 MKEY=$(cat $W/maint.key); WKEY=$(cat $W/writer.key)
 chk "add maintainer" "$(api $JAR -d "{\"email\":\"maint-$SUF@example.com\",\"role\":\"maintainer\"}" $BASE/api/git/repos/$OWNER/$REPO/members | jq -r .ok)" true

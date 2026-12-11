@@ -1,3 +1,4 @@
+import { requireDashboardUser } from "@/lib/auth";
 import { listAgents } from "@/lib/forge";
 import { CreateAgentForm } from "@/components/forge/forms";
 import { Empty, Panel, Status, timeAgo } from "@/components/forge/ui";
@@ -5,7 +6,8 @@ import { Empty, Panel, Status, timeAgo } from "@/components/forge/ui";
 export const dynamic = "force-dynamic";
 
 export default async function AgentsPage() {
-  const agents = await listAgents();
+  const { id: ownerId } = await requireDashboardUser();
+  const agents = await listAgents(ownerId);
 
   return (
     <div className="space-y-6">

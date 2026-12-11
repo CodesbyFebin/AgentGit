@@ -1,14 +1,14 @@
 /** GET /api/tasks · POST /api/tasks — the intent queue. */
 import { createTask, listTasks } from "@/lib/forge";
-import { handleError, num, ok, readJson, requirePrincipal, str } from "@/lib/api";
+import { handleError, num, ok, readJson, requireAccount, str } from "@/lib/api";
 
 export const dynamic = "force-dynamic";
 
 export async function GET(req: Request) {
   try {
-    await requirePrincipal(req, "tasks:read");
+    const ownerId = await requireAccount(req, "tasks:read");
     const url = new URL(req.url);
-    const tasks = await listTasks({
+    const tasks = await listTasks(ownerId, {
       status: url.searchParams.get("status") ?? undefined,
       repoId: url.searchParams.get("repoId") ?? undefined,
       agentId: url.searchParams.get("agentId") ?? undefined,
@@ -22,7 +22,7 @@ export async function GET(req: Request) {
 
 export async function POST(req: Request) {
   try {
-    const principal = await requirePrincipal(req, "tasks:write");
+    const ownerId = await requireAccount(req, "tasks:write");
     const body = await readJson(req);
     const task = await createTask({
       repoId: str(body.repoId) || undefined,
@@ -32,7 +32,7 @@ export async function POST(req: Request) {
       scope: str(body.scope),
       priority: num(body.priority, 2),
       reward: num(body.reward, 0),
-      createdById: principal.kind === "session" ? principal.user.id : principal.userId,
+      ownerId,
     });
     return ok({ task });
   } catch (e) {

@@ -1,18 +1,17 @@
 /** GET /api/git/repos · POST /api/git/repos — real repositories on disk. */
 import { db } from "@/lib/db";
-import { createGitRepo, listGitRepos } from "@/lib/git/repos";
+import { createGitRepo, listGitRepos, publicRepo } from "@/lib/git/repos";
 import { ownerHandle } from "@/lib/git/auth";
 import { GitError } from "@/lib/git/store";
-import { fail, handleError, ok, readJson, requirePrincipal, str } from "@/lib/api";
+import { fail, handleError, ok, readJson, requireAccount, requirePrincipal, str } from "@/lib/api";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
 
 export async function GET(req: Request) {
   try {
-    const principal = await requirePrincipal(req, "repo:read");
-    const userId = principal.kind === "session" ? principal.user.id : principal.userId ?? undefined;
-    return ok({ repos: await listGitRepos(userId) });
+    const userId = await requireAccount(req, "repo:read");
+    return ok({ repos: (await listGitRepos(userId)).map(publicRepo) });
   } catch (e) {
     return handleError(e);
   }
@@ -39,7 +38,7 @@ export async function POST(req: Request) {
       createdById: user.id,
       withReadme: body.withReadme !== false,
     });
-    return ok({ repo });
+    return ok({ repo: publicRepo(repo) });
   } catch (e) {
     if (e instanceof GitError) return fail(e.code, e.status, e.message);
     return handleError(e);

@@ -1,15 +1,14 @@
+import { handleError, requireSession } from "@/lib/api";
 /** POST /api/gitagentic/reset — wipe the receipt chain. */
 import { NextResponse } from "next/server";
-import { resetChain } from "@/lib/server-receipts";
+import { resetDemo } from "@/lib/server-receipts";
 
-export async function POST() {
+export async function POST(req: Request) {
   try {
-    const { deleted } = await resetChain();
+    const { id: ownerId } = await requireSession(req);
+    const { deleted } = await resetDemo(ownerId);
     return NextResponse.json({ ok: true, deleted });
   } catch (e) {
-    return NextResponse.json(
-      { ok: false, error: String(e) },
-      { status: 500 }
-    );
+    return handleError(e);
   }
 }

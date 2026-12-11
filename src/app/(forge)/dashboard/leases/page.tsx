@@ -1,3 +1,4 @@
+import { requireDashboardUser } from "@/lib/auth";
 import Link from "next/link";
 import { listLeases } from "@/lib/forge";
 import { GcButton, LeaseActions } from "@/components/forge/actions";
@@ -6,7 +7,8 @@ import { Empty, Panel, Status, timeAgo } from "@/components/forge/ui";
 export const dynamic = "force-dynamic";
 
 export default async function LeasesPage() {
-  const [active, all] = await Promise.all([listLeases("active"), listLeases("all")]);
+  const { id: ownerId } = await requireDashboardUser();
+  const [active, all] = await Promise.all([listLeases(ownerId, "active"), listLeases(ownerId, "all")]);
   const history = all.filter((l) => l.status !== "active").slice(0, 20);
 
   return (

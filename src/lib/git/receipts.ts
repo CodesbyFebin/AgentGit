@@ -128,8 +128,8 @@ export interface VerifyOutcome {
 }
 
 /** Verify a stored receipt against the live repository. */
-export async function verifyReceipt(id: string): Promise<VerifyOutcome | null> {
-  const row = await db.gitReceipt.findUnique({ where: { id }, include: { repo: true } });
+export async function verifyReceipt(repoId: string, id: string): Promise<VerifyOutcome | null> {
+  const row = await db.gitReceipt.findUnique({ where: { id, repoId }, include: { repo: true } });
   if (!row) return null;
   const reasons: string[] = [];
 

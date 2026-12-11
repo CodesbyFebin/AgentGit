@@ -1,3 +1,4 @@
+import { requireDashboardUser } from "@/lib/auth";
 import Link from "next/link";
 import { getChain } from "@/lib/server-receipts";
 import { VerifyButton } from "@/components/forge/actions";
@@ -6,7 +7,8 @@ import { Empty, Panel, Stat, Status, timeAgo } from "@/components/forge/ui";
 export const dynamic = "force-dynamic";
 
 export default async function ReceiptsPage() {
-  const chain = await getChain();
+  const { id: ownerId } = await requireDashboardUser();
+  const chain = await getChain(ownerId);
 
   return (
     <div className="space-y-6">

@@ -1,5 +1,7 @@
 "use client";
 
+import Link from "next/link";
+import { useQuery } from "@tanstack/react-query";
 import { useState } from "react";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Badge } from "@/components/ui/badge";
@@ -536,13 +538,24 @@ function Verbs() {
 }
 
 function Playground() {
+  const { data: isSignedIn, isPending, isError } = useQuery({
+    queryKey: ["playground-session"],
+    queryFn: async () => {
+      const response = await fetch("/api/auth/me", { cache: "no-store" });
+      if (response.status === 401) return false;
+      if (!response.ok) throw new Error("Could not load session");
+      return Boolean((await response.json()).user);
+    },
+  });
+  const signIn = <Link className="text-[#FFE600] underline" href="/login">Sign in to use your receipt playground</Link>;
+  const sessionState = isPending ? "Checking session…" : isError ? "Could not load session." : signIn;
   return (
     <section id="playground" data-nav-color="dark" className="border-b border-white/10">
       <div className="sf-container py-20">
         <SectionTitle
           kicker="live full-stack"
           title="Hash a receipt. Verify a proof."
-          sub="Every value is computed by a Next.js API route backed by SQLite — the browser is a thin client over /api/submit, /api/chain and /api/verify. The same XXH64 the Rust and Nim binaries run."
+          sub="Compare browser and server XXH64 hashes. Sign in to append sample receipts and verify Merkle proofs in your own playground."
         />
         <div className="mt-8">
           <Tabs defaultValue="hash" className="w-full">
@@ -564,13 +577,13 @@ function Playground() {
               <HashPlayground />
             </TabsContent>
             <TabsContent value="chain" className="mt-4 rounded-xl border border-white/10 bg-white/[0.02] p-5">
-              <ReceiptChain />
+              {isSignedIn ? <ReceiptChain /> : sessionState}
             </TabsContent>
             <TabsContent value="merkle" className="mt-4 rounded-xl border border-white/10 bg-white/[0.02] p-5">
-              <MerkleAnchor />
+              {isSignedIn ? <MerkleAnchor /> : sessionState}
             </TabsContent>
             <TabsContent value="proof" className="mt-4 rounded-xl border border-white/10 bg-white/[0.02] p-5">
-              <ProofJson />
+              {isSignedIn ? <ProofJson /> : sessionState}
             </TabsContent>
           </Tabs>
         </div>

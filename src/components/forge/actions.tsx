@@ -50,7 +50,9 @@ export function TaskActions({
   const [agentId, setAgentId] = useState(leaseAgent ?? agents[0]?.handle ?? "");
   const [ttl, setTtl] = useState("900");
   const [output, setOutput] = useState("");
-  const [gates, setGates] = useState({ build: true, testsPass: true, lintClean: true });
+  const [gates, setGates] = useState({
+    build: false, testsPass: false, lintClean: false, apiStable: false, sizeOk: false, testNotWeakened: false,
+  });
   const [msg, setMsg] = useState<{ text: string; tone: "ok" | "err" } | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
 
@@ -132,7 +134,7 @@ export function TaskActions({
           onChange={(e) => setOutput(e.target.value)}
         />
         <div className="mt-2 flex flex-wrap items-center gap-4">
-          {(["build", "testsPass", "lintClean"] as const).map((g) => (
+          {(Object.keys(gates) as (keyof typeof gates)[]).map((g) => (
             <label key={g} className="sf-mono flex items-center gap-2 text-[10px] uppercase tracking-wider text-[#A3A3A3]">
               <input
                 type="checkbox"
@@ -232,11 +234,8 @@ export function VerifyButton({ leafHex }: { leafHex: string }) {
         onClick={async () => {
           setBusy(true);
           try {
-            const data = (await call("/api/gitagentic/verify", "POST", { leafHex })) as {
-              found?: boolean;
-              verifies?: boolean;
-            };
-            setState({ ok: !!data.verifies, text: data.verifies ? "verified" : data.found ? "mismatch" : "not found" });
+            const data = (await call(`/api/receipts/${leafHex}`, "GET")) as { verified?: boolean };
+            setState({ ok: !!data.verified, text: data.verified ? "verified" : "mismatch" });
           } catch (e) {
             setState({ ok: false, text: e instanceof Error ? e.message : "failed" });
           } finally {

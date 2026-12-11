@@ -7,9 +7,12 @@
  * the hash-chain, and recomputes the Merkle root on every read so a skeptic
  * can verify integrity without trusting the stored `leaf` column.
  */
+import type { Prisma } from "@prisma/client";
+import { signLeaf } from "@/lib/auth";
 import { db } from "@/lib/db";
 import {
-  Chain,
+  gateBitmask,
+  type GateVerdict,
   gatesFromBitmask,
   makeReceipt,
   merkleProof,
@@ -46,16 +49,21 @@ type ReceiptRow = {
 
 /** Convert a stored row back into a TS Receipt (bigints restored). */
 export function rowToReceipt(row: ReceiptRow): TSReceipt {
-  return {
-    commit: row.commit,
-    taskSpecHash: row.taskSpecHash,
+  return buildReceipt({
+    taskSpec: row.taskSpec,
+    code: row.code,
+    output: row.output,
     model: row.model,
-    codeHash: row.codeHash,
-    outputHash: row.outputHash,
     timestamp: row.timestamp,
     gates: gatesFromBitmask(row.gateBitmask),
-    prevLeaf: BigInt("0x" + row.prevLeaf),
-  };
+    prevLeaf: /^[0-9a-f]{16}$/.test(row.prevLeaf) ? BigInt("0x" + row.prevLeaf) : -1n,
+  });
+}
+
+function storedEvidenceMatches(row: ReceiptRow, receipt: TSReceipt, leaf: string): boolean {
+  return row.leaf === leaf && row.commit === receipt.commit && row.taskSpecHash === receipt.taskSpecHash
+    && row.codeHash === receipt.codeHash && row.outputHash === receipt.outputHash
+    && row.gateBitmask === gateBitmask(receipt.gates) && /^[0-9a-f]{16}$/.test(row.prevLeaf);
 }
 
 /** Build a fresh TS Receipt from inputs + a known prevLeaf. */
@@ -66,6 +74,7 @@ export function buildReceipt(opts: {
   model?: string;
   timestamp: bigint;
   prevLeaf: bigint;
+  gates?: GateVerdict;
 }): TSReceipt {
   const r = makeReceipt({
     taskSpec: opts.taskSpec,
@@ -73,6 +82,7 @@ export function buildReceipt(opts: {
     output: opts.output,
     model: opts.model,
     timestamp: opts.timestamp,
+    gates: opts.gates,
   });
   r.prevLeaf = opts.prevLeaf;
   return r;
@@ -107,18 +117,19 @@ export interface ChainDTO {
 }
 
 /** Read the full chain from the DB, recompute every leaf, build the root. */
-export async function getChain(): Promise<ChainDTO> {
-  const rows = await db.receipt.findMany({ orderBy: { id: "asc" } });
+export async function getChain(chainKey: string): Promise<ChainDTO> {
+  const rows = await db.receipt.findMany({ where: { chainKey }, orderBy: { id: "asc" } });
   const receipts = rows.map(rowToReceipt);
 
   // Recompute leaves and verify the hash-chain + stored-leaf integrity.
   let prev = 0n;
   let consistent = true;
+  const leaves = receipts.map(receiptLeaf);
   const dtos: ReceiptDTO[] = receipts.map((r, i) => {
-    const recomputed = receiptLeaf(r);
+    const recomputed = leaves[i];
     const storedHex = rows[i].leaf;
     const recomputedHex = toHex16(recomputed);
-    const leafMatches = storedHex === recomputedHex;
+    const leafMatches = storedEvidenceMatches(rows[i], r, recomputedHex);
     const prevOk = r.prevLeaf === prev;
     if (!leafMatches || !prevOk) consistent = false;
     prev = recomputed;
@@ -135,14 +146,13 @@ export async function getChain(): Promise<ChainDTO> {
       taskSpecHash: rows[i].taskSpecHash,
       codeHash: rows[i].codeHash,
       outputHash: rows[i].outputHash,
-      prevLeafHex: toHex16(r.prevLeaf),
+      prevLeafHex: rows[i].prevLeaf,
       leafHex: storedHex,
       recomputedLeafHex: recomputedHex,
       leafMatches,
     };
   });
 
-  const leaves = receipts.map(receiptLeaf);
   const tree = newMerkleTree(leaves);
   const rootHex = toHex16(merkleRoot(tree));
 
@@ -151,6 +161,10 @@ export async function getChain(): Promise<ChainDTO> {
 
 /** Append a receipt to the chain. Returns the new leaf + the receipt. */
 export async function submitReceipt(opts: {
+  chainKey: string;
+  taskId?: number;
+  agentId?: string;
+  gates?: GateVerdict;
   taskSpec: string;
   code: string;
   output: string;
@@ -158,8 +172,9 @@ export async function submitReceipt(opts: {
   source?: EvidenceSource;
   /** Optional fixed timestamp (ms). Defaults to Date.now(). */
   timestamp?: bigint;
-}): Promise<{ id: number; leafHex: string; receipt: TSReceipt }> {
-  const last = await db.receipt.findFirst({ orderBy: { id: "desc" } });
+}, tx?: Prisma.TransactionClient): Promise<{ id: number; leafHex: string; receipt: TSReceipt; signature: string | null }> {
+  if (!tx) return db.$transaction((transaction) => submitReceipt(opts, transaction));
+  const last = await tx.receipt.findFirst({ where: { chainKey: opts.chainKey }, orderBy: { id: "desc" } });
   const prevLeaf = last ? BigInt("0x" + last.leaf) : 0n;
   const timestamp = opts.timestamp ?? BigInt(Date.now());
   const receipt = buildReceipt({
@@ -169,17 +184,24 @@ export async function submitReceipt(opts: {
     model: opts.model,
     timestamp,
     prevLeaf,
+    gates: opts.gates,
   });
   const leaf = receiptLeaf(receipt);
   const leafHex = toHex16(leaf);
 
-  const row = await db.receipt.create({
+  const signature = opts.chainKey.startsWith("demo:") ? null : signLeaf(leafHex);
+  const row = await tx.receipt.create({
     data: {
+      chainKey: opts.chainKey,
+      taskId: opts.taskId,
+      agentId: opts.agentId,
+      gateBitmask: gateBitmask(receipt.gates),
+      signature,
       source: opts.source ?? "code",
       taskSpec: opts.taskSpec,
       code: opts.code,
       output: opts.output,
-      model: opts.model ?? "qwen3:8b",
+      model: receipt.model,
       timestamp,
       commit: receipt.commit,
       taskSpecHash: receipt.taskSpecHash,
@@ -189,18 +211,18 @@ export async function submitReceipt(opts: {
       leaf: leafHex,
     },
   });
-  return { id: row.id, leafHex, receipt };
+  return { id: row.id, leafHex, receipt, signature };
 }
 
 /** Build the canonical proof.json for a receipt — the evidence object
  * written into OctoBase. Anchoring is tiered: local root always on
  * (offline-first), external anchors (Rekor / OpenTimestamps / TEE) optional. */
-export async function getProof(leafHex: string): Promise<{
+export async function getProof(chainKey: string, leafHex: string): Promise<{
   ok: boolean;
   proof?: ProofJSON;
   verified?: boolean;
 }> {
-  const rows = await db.receipt.findMany({ orderBy: { id: "asc" } });
+  const rows = await db.receipt.findMany({ where: { chainKey }, orderBy: { id: "asc" } });
   const idx = rows.findIndex((r) => r.leaf === leafHex);
   if (idx < 0) return { ok: false };
   const row = rows[idx];
@@ -209,7 +231,10 @@ export async function getProof(leafHex: string): Promise<{
   const tree = newMerkleTree(leaves);
   const root = merkleRoot(tree);
   const proof = merkleProof(tree, idx);
-  const verifies = verifyProofIndexed(leaves[idx], idx, proof, root);
+  const validChain = rows.every((entry, i) =>
+    storedEvidenceMatches(entry, receipts[i], toHex16(leaves[i])) && receipts[i].prevLeaf === (leaves[i - 1] ?? 0n)
+  );
+  const verifies = validChain && verifyProofIndexed(leaves[idx], idx, proof, root);
   const r = receipts[idx];
   const proofJson: ProofJSON = {
     schema: "agenticgit/proof.v1",
@@ -241,23 +266,22 @@ export async function getProof(leafHex: string): Promise<{
 }
 
 /** Verify a leaf against the current root (server-side proof check). */
-export async function verifyLeaf(leafHex: string): Promise<{
+export async function verifyLeaf(chainKey: string, leafHex: string): Promise<{
   found: boolean;
   index?: number;
   verifies?: boolean;
   proofHex?: string[];
   rootHex?: string;
 }> {
-  const { receipts } = await getChain();
+  const { receipts, consistent } = await getChain(chainKey);
   const idx = receipts.findIndex((r) => r.leafHex === leafHex);
   if (idx < 0) return { found: false };
 
-  const rows = await db.receipt.findMany({ orderBy: { id: "asc" } });
-  const leaves = rows.map((r) => BigInt("0x" + r.leaf));
+  const leaves = receipts.map((r) => BigInt("0x" + r.recomputedLeafHex));
   const tree = newMerkleTree(leaves);
   const root = merkleRoot(tree);
   const proof = merkleProof(tree, idx);
-  const verifies = verifyProofIndexed(leaves[idx], idx, proof, root);
+  const verifies = consistent && verifyProofIndexed(leaves[idx], idx, proof, root);
   return {
     found: true,
     index: idx,
@@ -268,8 +292,8 @@ export async function verifyLeaf(leafHex: string): Promise<{
 }
 
 /** Wipe the chain (demo reset). */
-export async function resetChain(): Promise<{ deleted: number }> {
-  const r = await db.receipt.deleteMany({});
+export async function resetDemo(ownerId: string, tx: Prisma.TransactionClient = db): Promise<{ deleted: number }> {
+  const r = await tx.receipt.deleteMany({ where: { chainKey: `demo:${ownerId}` } });
   return { deleted: r.count ?? 0 };
 }
 
@@ -279,19 +303,19 @@ export async function resetChain(): Promise<{ deleted: number }> {
  * (1700000000000 + i), so the seeded chain's Merkle root is byte-identical
  * to the native binaries: 1dbe3ed77068eacf.
  */
-export async function seedDemo(): Promise<{ seeded: number }> {
-  await resetChain();
-  const labels = ["auth", "payments", "search", "telemetry"];
-  let n = 0;
-  for (let i = 0; i < labels.length; i++) {
-    const label = labels[i];
-    await submitReceipt({
-      taskSpec: `# task ${i}\nrefactor ${label}\n`,
-      code: `// ${label} v${i}\n`,
-      output: `${label} ok`,
-      timestamp: 1_700_000_000_000n + BigInt(i),
-    });
-    n++;
-  }
-  return { seeded: n };
+export async function seedDemo(ownerId: string): Promise<{ seeded: number }> {
+  return db.$transaction(async (tx) => {
+    await resetDemo(ownerId, tx);
+    const labels = ["auth", "payments", "search", "telemetry"];
+    for (const [i, label] of labels.entries()) {
+      await submitReceipt({
+        chainKey: `demo:${ownerId}`,
+        taskSpec: `# task ${i}\nrefactor ${label}\n`,
+        code: `// ${label} v${i}\n`,
+        output: `${label} ok`,
+        timestamp: 1_700_000_000_000n + BigInt(i),
+      }, tx);
+    }
+    return { seeded: labels.length };
+  });
 }

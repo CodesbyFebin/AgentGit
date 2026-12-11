@@ -6,6 +6,8 @@
  *
  * Both resolve to a principal object the API routes and the dashboard share.
  */
+import { cache } from "react";
+import { redirect } from "next/navigation";
 import { cookies } from "next/headers";
 import {
   createHash,
@@ -30,8 +32,9 @@ export const SCOPES = [
 ] as const;
 export type Scope = (typeof SCOPES)[number];
 
-/** The full scope set granted to a dashboard session or an owner-issued key. */
+/** The full scope set granted to a dashboard session. */
 export const ALL_SCOPES: Scope[] = [...SCOPES];
+export const AGENT_SCOPES: Scope[] = ["tasks:read", "leases:write", "receipts:write"];
 
 // ── passwords ────────────────────────────────────────────────────
 const SCRYPT_N = 16384;
@@ -64,8 +67,11 @@ export function sha256(input: string): string {
 
 /** HMAC over a receipt leaf — the `receipt_signature` field of proof.json. */
 export function signLeaf(leafHex: string): string {
-  const secret = process.env.AG_RECEIPT_SECRET || "dev-insecure-receipt-secret";
-  return createHmac("sha256", secret).update(leafHex).digest("hex");
+  const secret = process.env.AG_RECEIPT_SECRET;
+  if (process.env.NODE_ENV === "production" && (!secret || secret === "dev-insecure-receipt-secret")) {
+    throw new Error("AG_RECEIPT_SECRET must be set before issuing production receipts");
+  }
+  return createHmac("sha256", secret ?? "dev-insecure-receipt-secret").update(leafHex).digest("hex");
 }
 
 // ── sessions ─────────────────────────────────────────────────────
@@ -79,7 +85,7 @@ export interface SessionUser {
 export async function createSession(userId: string): Promise<string> {
   const token = randomBytes(32).toString("hex");
   await db.session.create({
-    data: { token, userId, expiresAt: new Date(Date.now() + SESSION_TTL_MS) },
+    data: { token: `sha256:${sha256(token)}`, userId, expiresAt: new Date(Date.now() + SESSION_TTL_MS) },
   });
   const jar = await cookies();
   jar.set(SESSION_COOKIE, token, {
@@ -95,17 +101,17 @@ export async function createSession(userId: string): Promise<string> {
 export async function destroySession(): Promise<void> {
   const jar = await cookies();
   const token = jar.get(SESSION_COOKIE)?.value;
-  if (token) await db.session.deleteMany({ where: { token } });
+  if (token) await db.session.deleteMany({ where: { token: `sha256:${sha256(token)}` } });
   jar.delete(SESSION_COOKIE);
 }
 
 /** Resolve the signed-in human, or null. Safe in server components. */
-export async function getCurrentUser(): Promise<SessionUser | null> {
+export const getCurrentUser = cache(async (): Promise<SessionUser | null> => {
   const jar = await cookies();
   const token = jar.get(SESSION_COOKIE)?.value;
   if (!token) return null;
   const session = await db.session.findUnique({
-    where: { token },
+    where: { token: `sha256:${sha256(token)}` },
     include: { user: true },
   });
   if (!session) return null;
@@ -119,6 +125,12 @@ export async function getCurrentUser(): Promise<SessionUser | null> {
     name: session.user.name,
     role: session.user.role,
   };
+});
+
+export async function requireDashboardUser(): Promise<SessionUser> {
+  const user = await getCurrentUser();
+  if (!user) redirect("/login");
+  return user;
 }
 
 // ── API keys ─────────────────────────────────────────────────────
@@ -160,8 +172,9 @@ export async function verifyApiKey(token: string): Promise<ApiPrincipal | null> 
   const m = /^agk_([0-9a-f]{12})_([0-9a-f]{48})$/.exec(token.trim());
   if (!m) return null;
   const [, prefix, secret] = m;
-  const key = await db.apiKey.findUnique({ where: { prefix } });
+  const key = await db.apiKey.findUnique({ where: { prefix }, include: { agent: { select: { ownerId: true } } } });
   if (!key || key.revokedAt) return null;
+  if (key.agentId && key.userId && key.agent?.ownerId !== key.userId) return null;
   const expected = Buffer.from(key.hash, "hex");
   const actual = Buffer.from(sha256(secret), "hex");
   if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) return null;
@@ -171,7 +184,7 @@ export async function verifyApiKey(token: string): Promise<ApiPrincipal | null> 
     keyId: key.id,
     scopes: parseScopes(key.scopes),
     agentId: key.agentId,
-    userId: key.userId,
+    userId: key.userId ?? key.agent?.ownerId ?? null,
   };
 }
 
