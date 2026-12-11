@@ -3,6 +3,11 @@ import type { NextConfig } from "next";
 const nextConfig: NextConfig = {
   output: "standalone",
 
+  // baked into the bundle so the running app can report which build it is
+  env: {
+    NEXT_PUBLIC_BUILD_STAMP: new Date().toISOString().slice(0, 16).replace("T", " ") + "Z",
+  },
+
   // Clean clone URLs: git talks to /<owner>/<repo>.git/... and we route the
   // three smart-HTTP endpoints to the API handlers.
   async rewrites() {

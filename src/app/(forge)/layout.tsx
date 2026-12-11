@@ -2,6 +2,7 @@ import Link from "next/link";
 import { redirect } from "next/navigation";
 import { getCurrentUser } from "@/lib/auth";
 import { NavLinks, LogoutButton } from "@/components/forge/actions";
+import { APP_VERSION, BUILD_STAMP } from "@/lib/version";
 
 export default async function ForgeLayout({ children }: { children: React.ReactNode }) {
   const user = await getCurrentUser();
@@ -41,7 +42,14 @@ export default async function ForgeLayout({ children }: { children: React.ReactN
             </p>
           </div>
         </aside>
-        <main className="min-w-0 flex-1 pb-16">{children}</main>
+        <main className="min-w-0 flex-1 pb-16">
+          {children}
+          <footer className="mt-10 border-t border-white/10 pt-3">
+            <p className="sf-mono text-[9px] uppercase tracking-[0.18em] text-[#4A4A4A]">
+              agentgit v{APP_VERSION} · build {BUILD_STAMP}
+            </p>
+          </footer>
+        </main>
       </div>
     </div>
   );

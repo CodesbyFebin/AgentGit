@@ -3,7 +3,9 @@
 #   BASE=http://127.0.0.1:3000 bash tests/git-protocol.sh
 set -u
 BASE=${BASE:-http://127.0.0.1:3000}
+GHOST=${BASE#http://}   # host:port for git remotes, so BASE=… works everywhere
 WORK=$(mktemp -d)
+ROOT=$(cd "$(dirname "$0")/.." && pwd)   # project root, wherever the suite lives
 JAR=$WORK/cookies.txt
 pass=0; fail=0
 chk() { if [ "$2" = "$3" ]; then echo "PASS  $1 ($2)"; pass=$((pass+1)); else echo "FAIL  $1 (got '$2' want '$3')"; fail=$((fail+1)); fi; }
@@ -27,7 +29,7 @@ KEY=$(curl -s -b $JAR -H 'content-type: application/json' -d "{\"name\":\"git-$S
 curl -s -b $JAR -H 'content-type: application/json' \
   -d "{\"name\":\"$PUB\",\"description\":\"protocol test\",\"visibility\":\"public\"}" $BASE/api/git/repos > $WORK/create.json
 chk "repo created" "$(jq -r .ok $WORK/create.json)" true
-chk "bare repo on disk" "$([ -d /scratch/work/ws/storage/git/$OWNER/$PUB.git ] && echo yes)" yes
+chk "bare repo on disk" "$([ -d "$ROOT/storage/git/$OWNER/$PUB.git" ] && echo yes)" yes
 
 cd $WORK
 GIT_TERMINAL_PROMPT=0 git clone -q $BASE/$OWNER/$PUB.git pub 2>$WORK/clone.err
@@ -41,7 +43,7 @@ printf 'line one\n' > app.txt
 git -c user.name="XFree" -c user.email="xfree.in@gmail.com" add -A
 git -c user.name="XFree" -c user.email="xfree.in@gmail.com" commit -q -m "add app.txt"
 HEAD1=$(git rev-parse HEAD)
-GIT_TERMINAL_PROMPT=0 git push -q http://x:$KEY@127.0.0.1:3000/$OWNER/$PUB.git main 2>$WORK/push.err
+GIT_TERMINAL_PROMPT=0 git push -q http://x:$KEY@$GHOST/$OWNER/$PUB.git main 2>$WORK/push.err
 chk "authenticated push accepted" "$?" 0
 
 # a second clone must see the pushed object
@@ -55,7 +57,7 @@ cd pub
 printf 'line two\n' >> app.txt
 git -c user.name="XFree" -c user.email="xfree.in@gmail.com" commit -q -am "extend app.txt"
 HEAD2=$(git rev-parse HEAD)
-GIT_TERMINAL_PROMPT=0 git push -q http://x:$KEY@127.0.0.1:3000/$OWNER/$PUB.git main 2>/dev/null
+GIT_TERMINAL_PROMPT=0 git push -q http://x:$KEY@$GHOST/$OWNER/$PUB.git main 2>/dev/null
 cd $WORK/pub2 && GIT_TERMINAL_PROMPT=0 git fetch -q origin 2>/dev/null
 chk "fetch pulls new commit" "$(git rev-parse origin/main)" "$HEAD2"
 chk "history length after two pushes" "$(git rev-list --count origin/main)" 3
@@ -67,7 +69,7 @@ cd $WORK
 GIT_TERMINAL_PROMPT=0 git clone -q $BASE/$OWNER/$PRIV.git priv-anon 2>$WORK/priv.err
 chk "anonymous clone of private repo refused" "$([ $? -ne 0 ] && echo refused)" refused
 chk "refusal asks for credentials" "$(grep -ci 'could not read\|authentication\|401\|403' $WORK/priv.err)" 1
-GIT_TERMINAL_PROMPT=0 git clone -q http://x:$KEY@127.0.0.1:3000/$OWNER/$PRIV.git priv-auth 2>/dev/null
+GIT_TERMINAL_PROMPT=0 git clone -q http://x:$KEY@$GHOST/$OWNER/$PRIV.git priv-auth 2>/dev/null
 chk "key clone of private repo works" "$([ -d priv-auth/.git ] && echo yes)" yes
 
 # ── a different user cannot push ─────────────────────────────────
@@ -78,7 +80,7 @@ cd $WORK/pub
 printf 'malicious\n' > evil.txt
 git -c user.name="Intruder" -c user.email="i@example.com" add -A
 git -c user.name="Intruder" -c user.email="i@example.com" commit -q -m "intruder commit"
-GIT_TERMINAL_PROMPT=0 git push -q http://x:$IKEY@127.0.0.1:3000/$OWNER/$PUB.git main 2>$WORK/intruder.err
+GIT_TERMINAL_PROMPT=0 git push -q http://x:$IKEY@$GHOST/$OWNER/$PUB.git main 2>$WORK/intruder.err
 chk "foreign key cannot push" "$([ $? -ne 0 ] && echo denied)" denied
 chk "server still at previous head" "$(curl -s -b $JAR $BASE/api/git/repos/$OWNER/$PUB | jq -r .repo.headCommit)" "$HEAD2"
 
@@ -95,14 +97,14 @@ chk "commit digest matches repo" "$(echo "$V" | jq -r .verification.commitMatche
 chk "receipt verifies" "$(echo "$V" | jq -r .verification.verified)" true
 
 # tamper with the stored evidence, then verify again
-cd /scratch/work/ws && bun tests/tamper.ts "$RID" > /dev/null 2>&1
+cd "$ROOT" && bun tests/tamper.ts "$RID" > /dev/null 2>&1
 V2=$(curl -s -b $JAR -X POST $BASE/api/git/repos/$OWNER/$PUB/receipts/$RID/verify)
 chk "tampered receipt detected" "$(echo "$V2" | jq -r .verification.verified)" false
 chk "tamper reason reported" "$(echo "$V2" | jq -r '.verification.reasons | join(",")')" "signature_invalid"
 
 # break the commit binding on a pristine receipt, without touching the signature
 RID2=$(echo "$REC" | jq -r '.receipts[1].id')
-cd /scratch/work/ws && bun tests/tamper.ts "$RID2" digest > /dev/null 2>&1
+cd "$ROOT" && bun tests/tamper.ts "$RID2" digest > /dev/null 2>&1
 V3=$(curl -s -b $JAR -X POST $BASE/api/git/repos/$OWNER/$PUB/receipts/$RID2/verify)
 chk "digest tamper detected" "$(echo "$V3" | jq -r .verification.commitMatchesRepo)" false
 chk "digest tamper flagged" "$(echo "$V3" | jq -r '.verification.reasons | contains(["commit_digest_mismatch"])')" true
