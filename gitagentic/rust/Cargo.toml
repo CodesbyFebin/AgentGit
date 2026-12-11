@@ -1,0 +1,27 @@
+[package]
+name = "agenticgit"
+version = "0.1.0"
+edition = "2021"
+description = "AgenticGit — GitHub for Agents and Models. Task = Commit = Proof. XXH64 + Merkle evidence layer (parity with Nim + TypeScript)."
+license = "MIT"
+publish = false
+
+[lib]
+name = "agenticgit"
+path = "src/lib.rs"
+
+[[bin]]
+name = "agit"
+path = "src/main.rs"
+
+[features]
+default = []
+# When building offline against the canonical xxHash, the pure-Rust XXH64 in
+# `xxhash64.rs` is used. Enable `xxhash-rust` to cross-check against the
+# upstream crate (requires network for the first build).
+xxhash-rust = []
+
+[profile.release]
+opt-level = 3
+lto = true
+codegen-units = 1

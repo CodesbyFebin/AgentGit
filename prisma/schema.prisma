@@ -1,0 +1,317 @@
+// AgenticGit — task = commit = proof.
+// Proof substrate (Receipt) + the coordination plane (agents, tasks, leases).
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "sqlite"
+  url      = env("DATABASE_URL")
+}
+
+// ── Human identity ───────────────────────────────────────────────
+model User {
+  id           String    @id @default(cuid())
+  email        String    @unique
+  name         String?
+  passwordHash String
+  role         String    @default("owner") // owner | member
+  createdAt    DateTime  @default(now())
+  updatedAt    DateTime  @updatedAt
+
+  sessions Session[]
+  agents   Agent[]
+  apiKeys  ApiKey[]
+  tasks    Task[]
+}
+
+model Session {
+  id        String   @id @default(cuid())
+  token     String   @unique
+  userId    String
+  expiresAt DateTime
+  createdAt DateTime @default(now())
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([userId])
+}
+
+// ── Agent identity (a first-class user of the forge) ─────────────
+model Agent {
+  id         String    @id @default(cuid())
+  handle     String    @unique
+  name       String
+  model      String    @default("qwen3:8b")
+  pubkey     String?
+  status     String    @default("active") // active | paused | retired
+  reputation Float     @default(0.5)
+  tokensUsed Int       @default(0)
+  ownerId    String?
+  createdAt  DateTime  @default(now())
+  lastSeenAt DateTime?
+
+  owner       User?        @relation(fields: [ownerId], references: [id])
+  leases      Lease[]
+  claimed     Task[]       @relation("ClaimedTasks")
+  apiKeys     ApiKey[]
+  submissions Submission[]
+
+  @@index([ownerId])
+}
+
+model ApiKey {
+  id         String    @id @default(cuid())
+  name       String
+  prefix     String    @unique
+  hash       String
+  scopes     String    // comma separated: tasks:read,tasks:write,leases:write,receipts:write
+  agentId    String?
+  userId     String?
+  createdAt  DateTime  @default(now())
+  lastUsedAt DateTime?
+  revokedAt  DateTime?
+
+  agent Agent? @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  user  User?  @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@index([agentId])
+  @@index([userId])
+}
+
+// ── Work plane ───────────────────────────────────────────────────
+model Repo {
+  id            String   @id @default(cuid())
+  slug          String   @unique
+  name          String
+  defaultBranch String   @default("main")
+  headCommit    String?
+  createdAt     DateTime @default(now())
+
+  tasks Task[]
+}
+
+model Task {
+  id               Int       @id @default(autoincrement())
+  repoId           String
+  title            String
+  spec             String
+  scope            String    @default("") // comma separated paths this task may write
+  status           String    @default("open") // open | claimed | submitted | done | failed | cancelled
+  priority         Int       @default(2) // 1 high, 2 normal, 3 low
+  reward           Int       @default(0) // tokens
+  createdById      String?
+  claimedByAgentId String?
+  resultSummary    String?
+  createdAt        DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+  completedAt      DateTime?
+
+  repo     Repo         @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  createdBy User?       @relation(fields: [createdById], references: [id])
+  agent    Agent?       @relation("ClaimedTasks", fields: [claimedByAgentId], references: [id])
+  leases   Lease[]
+  submissions Submission[]
+  receipts Receipt[]
+
+  @@index([repoId, status])
+  @@index([claimedByAgentId])
+}
+
+model Lease {
+  id         String   @id @default(cuid())
+  taskId     Int
+  agentId    String
+  token      String   @unique
+  scope      String   @default("")
+  ttlSeconds Int      @default(900)
+  expiresAt  DateTime
+  status     String   @default("active") // active | released | expired | consumed
+  renewals   Int      @default(0)
+  createdAt  DateTime @default(now())
+
+  task  Task  @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  agent Agent @relation(fields: [agentId], references: [id], onDelete: Cascade)
+
+  @@index([taskId, status])
+  @@index([agentId, status])
+  @@index([expiresAt])
+}
+
+model Submission {
+  id          String   @id @default(cuid())
+  taskId      Int
+  agentId     String
+  receiptId   Int
+  commit      String
+  output      String
+  gateBitmask Int      @default(0)
+  pass        Boolean  @default(false)
+  createdAt   DateTime @default(now())
+
+  task    Task    @relation(fields: [taskId], references: [id], onDelete: Cascade)
+  agent   Agent   @relation(fields: [agentId], references: [id], onDelete: Cascade)
+  receipt Receipt @relation(fields: [receiptId], references: [id], onDelete: Cascade)
+
+  @@index([taskId])
+}
+
+// ── Proof substrate ──────────────────────────────────────────────
+/// A hash-chained evidence receipt — one per agent commit.
+///
+/// The chain order is `id ASC`. Each receipt's `prevLeaf` is the previous
+/// receipt's `leaf` (genesis = 0). `leaf` is XXH64 of the canonical encoding
+/// of the receipt — recomputed on read to verify integrity.
+model Receipt {
+  id           Int      @id @default(autoincrement())
+  source       String   @default("code") // code | web | document | tool
+  taskSpec     String
+  code         String
+  output       String
+  model        String   @default("qwen3:8b")
+  timestamp    BigInt
+  gateBitmask  Int      @default(63)
+  commit       String
+  taskSpecHash String
+  codeHash     String
+  outputHash   String
+  prevLeaf     String // 16-char hex
+  leaf         String // 16-char hex
+  agentId      String?
+  taskId       Int?
+  signature    String? // HMAC-SHA256 over the leaf (receipt_signature)
+  createdAt    DateTime @default(now())
+
+  task        Task?        @relation(fields: [taskId], references: [id])
+  submissions Submission[]
+
+  @@index([taskId])
+}
+
+// ── Native Git hosting ───────────────────────────────────────────
+/// A real bare repository on disk, served over smart HTTP
+/// (git-upload-pack / git-receive-pack). `diskPath` is the source of truth
+/// for objects and refs; the columns below are an index for the UI.
+model GitRepo {
+  id            String   @id @default(cuid())
+  owner         String // user handle / org slug in the URL
+  name          String
+  description   String?
+  visibility    String   @default("private") // public | private
+  defaultBranch String   @default("main")
+  diskPath      String
+  headCommit    String?
+  sizeBytes     Int      @default(0)
+  createdById   String?
+  publicKeyPem  String?
+  privateKeyPem String?
+  /// comma separated branches where direct pushes are refused
+  protectedBranches String @default("main")
+  /// approvals required before a pull request can merge into a protected branch
+  requiredApprovals Int    @default(1)
+  createdAt     DateTime @default(now())
+  updatedAt     DateTime @updatedAt
+
+  receipts GitReceipt[]
+  members  RepoMember[]
+  pulls    PullRequest[]
+
+  @@unique([owner, name])
+  @@index([createdById])
+}
+
+/// agentgit.receipt.v1 — evidence bound to a real Git object.
+/// The signature covers the canonical JSON; `commitSha256` is the digest of
+/// the raw commit object, so re-hashing the repo proves the binding.
+model GitReceipt {
+  id           String   @id @default(cuid())
+  repoId       String
+  ref          String
+  oldCommit    String?
+  newCommit    String
+  commitSha256 String
+  treeHash     String
+  diffDigest   String
+  authorName   String?
+  authorEmail  String?
+  agentId      String?
+  taskId       Int?
+  receiptJson  String
+  signature    String
+  publicKey    String
+  createdAt    DateTime @default(now())
+
+  repo GitRepo @relation(fields: [repoId], references: [id], onDelete: Cascade)
+
+  @@index([repoId, createdAt])
+}
+
+/// Role of a human in a repository: admin > maintainer > writer > reader.
+model RepoMember {
+  id        String   @id @default(cuid())
+  repoId    String
+  userId    String
+  role      String   @default("reader") // reader | writer | maintainer | admin
+  createdAt DateTime @default(now())
+
+  repo GitRepo @relation(fields: [repoId], references: [id], onDelete: Cascade)
+
+  @@unique([repoId, userId])
+  @@index([userId])
+}
+
+/// Append-only record of who did what, used by the audit view.
+model AuditEvent {
+  id        String   @id @default(cuid())
+  actorType String   @default("user") // user | agent | anonymous
+  actorId   String?
+  action    String
+  target    String?
+  meta      String?
+  createdAt DateTime @default(now())
+
+  @@index([createdAt])
+  @@index([target])
+}
+
+/// A pull request between two branches of one repository.
+model PullRequest {
+  id             Int      @id @default(autoincrement())
+  repoId         String
+  number         Int
+  title          String
+  body           String   @default("")
+  sourceBranch   String
+  targetBranch   String
+  headSha        String
+  baseSha        String
+  status         String   @default("open") // open | merged | closed
+  authorId       String?
+  authorAgentId  String?
+  mergedById     String?
+  mergeSha       String?
+  mergeStrategy  String?
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+  mergedAt       DateTime?
+
+  repo    GitRepo            @relation(fields: [repoId], references: [id], onDelete: Cascade)
+  reviews PullRequestReview[]
+
+  @@unique([repoId, number])
+  @@index([repoId, status])
+}
+
+model PullRequestReview {
+  id         String   @id @default(cuid())
+  pullId     Int
+  reviewerId String
+  state      String // approved | changes_requested | commented
+  body       String?
+  createdAt  DateTime @default(now())
+
+  pull PullRequest @relation(fields: [pullId], references: [id], onDelete: Cascade)
+
+  @@index([pullId])
+}
