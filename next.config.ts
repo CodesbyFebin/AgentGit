@@ -2,6 +2,9 @@ import type { NextConfig } from "next";
 
 const nextConfig: NextConfig = {
   output: "standalone",
+  outputFileTracingIncludes: {
+    "/*": ["./node_modules/.prisma/client/libquery_engine-debian-openssl-3.0.x.so.node", "./db/shipproof-max-test.db", "./prisma/migrations/**/*"],
+  },
 
   // baked into the bundle so the running app can report which build it is
   env: {
