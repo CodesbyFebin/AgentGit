@@ -187,6 +187,9 @@ model Receipt {
   taskId       Int?
   signature    String? // HMAC-SHA256 over the leaf (receipt_signature)
   version      Int      @default(1) // 1 = XXH64 leaf + HMAC · 2 = adds SHA-256 leaf + Ed25519
+  fence        Int? // lease fence the submission ran under (v2 evidence)
+  gateRunId    String? // the server gate run the verdict came from (v2 evidence)
+  policyDigest String? // sha256 of the gate command set that produced the run (v2 evidence)
   sha256Leaf   String? // 64-hex SHA-256 leaf (v2)
   prevSha256   String? // 64-hex previous v2 leaf — the v2 hash chain link
   ed25519Sig   String? // base64 Ed25519 signature over the v2 body
@@ -357,6 +360,7 @@ model SigningKey {
   privateKeyPem String
   createdAt     DateTime  @default(now())
   retiredAt     DateTime?
+  revokedAt     DateTime? // a compromised key: its signatures no longer verify
 
   @@index([ownerId, retiredAt])
 }

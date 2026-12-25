@@ -10,7 +10,7 @@
 import type { Prisma } from "@prisma/client";
 import { signLeaf } from "@/lib/auth";
 import { db } from "@/lib/db";
-import { signingKeyFor, v2Body, v2LeafHex, signV2, verifyV2Signature } from "@/lib/signing";
+import { keyFingerprint, signingKeyFor, v2Body, v2LeafHex, signV2, verifyV2Signature } from "@/lib/signing";
 import {
   gateBitmask,
   type GateVerdict,
@@ -171,6 +171,10 @@ export async function submitReceipt(opts: {
   output: string;
   model?: string;
   source?: EvidenceSource;
+  /** Signed evidence bound into the v2 body. */
+  fence?: number | null;
+  gateRunId?: string | null;
+  policyDigest?: string | null;
   /** Optional fixed timestamp (ms). Defaults to Date.now(). */
   timestamp?: bigint;
 }, tx?: Prisma.TransactionClient): Promise<{ id: number; leafHex: string; receipt: TSReceipt; signature: string | null }> {
@@ -213,6 +217,9 @@ export async function submitReceipt(opts: {
       timestamp: timestamp.toString(),
       gate_bitmask: gateBitmask(receipt.gates),
       prev_sha256: previous?.sha256Leaf ?? null,
+      fence: opts.fence ?? null,
+      gate_run_id: opts.gateRunId ?? null,
+      policy_digest: opts.policyDigest ?? null,
     });
     v2 = {
       sha256Leaf: v2LeafHex(body),
@@ -227,6 +234,9 @@ export async function submitReceipt(opts: {
       chainKey: opts.chainKey,
       version: v2 ? 2 : 1,
       ...(v2 ?? {}),
+      fence: opts.fence ?? null,
+      gateRunId: opts.gateRunId ?? null,
+      policyDigest: opts.policyDigest ?? null,
       taskId: opts.taskId,
       agentId: opts.agentId,
       gateBitmask: gateBitmask(receipt.gates),
@@ -264,7 +274,10 @@ export async function verifyReceiptV2(row: {
   prevSha256: string | null;
   ed25519Sig: string | null;
   signerKeyId: string | null;
-}): Promise<{ version: number; present: boolean; leafMatches: boolean; chainLinked: boolean; signatureValid: boolean; verified: boolean; reasons: string[] }> {
+  fence?: number | null;
+  gateRunId?: string | null;
+  policyDigest?: string | null;
+}): Promise<{ version: number; present: boolean; leafMatches: boolean; chainLinked: boolean; signatureValid: boolean; verified: boolean; reasons: string[]; signer?: { keyId: string; fingerprint: string; ownerMatches: boolean; revoked: boolean }; body?: unknown; signature?: string | null }> {
   if (row.version < 2 || !row.sha256Leaf) {
     return { version: 1, present: false, leafMatches: false, chainLinked: false, signatureValid: false, verified: false, reasons: ["v2_absent"] };
   }
@@ -279,6 +292,9 @@ export async function verifyReceiptV2(row: {
     timestamp: row.timestamp.toString(),
     gate_bitmask: row.gateBitmask,
     prev_sha256: row.prevSha256,
+    fence: row.fence ?? null,
+    gate_run_id: row.gateRunId ?? null,
+    policy_digest: row.policyDigest ?? null,
   });
   const leafMatches = v2LeafHex(body) === row.sha256Leaf;
   if (!leafMatches) reasons.push("sha256_leaf_mismatch");
@@ -292,8 +308,17 @@ export async function verifyReceiptV2(row: {
   if (!chainLinked) reasons.push("v2_chain_broken");
 
   const signer = row.signerKeyId ? await db.signingKey.findUnique({ where: { id: row.signerKeyId } }) : null;
-  const signatureValid = Boolean(signer && row.ed25519Sig && verifyV2Signature(body, row.ed25519Sig, signer.publicKeyPem));
-  if (!signatureValid) reasons.push("ed25519_signature_invalid");
+  // Trust: the signing key must belong to the chain's own account (a key
+  // substituted from another account never counts), and a revoked key's
+  // signatures stop verifying.
+  const ownerMatches = Boolean(signer && row.chainKey && signer.ownerId === row.chainKey);
+  if (signer && !ownerMatches) reasons.push("signer_not_trusted");
+  const revoked = Boolean(signer?.revokedAt);
+  if (revoked) reasons.push("signer_revoked");
+  const signatureValid = Boolean(
+    signer && ownerMatches && !revoked && row.ed25519Sig && verifyV2Signature(body, row.ed25519Sig, signer.publicKeyPem)
+  );
+  if (signer && ownerMatches && !revoked && !signatureValid) reasons.push("ed25519_signature_invalid");
 
   return {
     version: 2,
@@ -303,6 +328,11 @@ export async function verifyReceiptV2(row: {
     signatureValid,
     verified: leafMatches && chainLinked && signatureValid,
     reasons,
+    signer: signer
+      ? { keyId: signer.id, fingerprint: keyFingerprint(signer.publicKeyPem), ownerMatches, revoked }
+      : undefined,
+    body,
+    signature: row.ed25519Sig,
   };
 }
 

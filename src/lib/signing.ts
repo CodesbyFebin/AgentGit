@@ -30,6 +30,16 @@ export interface ReceiptV2Body {
   timestamp: string;
   gate_bitmask: number;
   prev_sha256: string | null;
+  /** Signed evidence: the lease fence, gate run and gate policy behind it. */
+  fence: number | null;
+  gate_run_id: string | null;
+  policy_digest: string | null;
+}
+
+/** SHA-256 of the public key, the value a trust anchor pins. */
+export function keyFingerprint(publicKeyPem: string): string {
+  // one canonical form of the PEM so a key file and the stored key agree
+  return createHash("sha256").update(`${publicKeyPem.trimEnd()}\n`, "utf8").digest("hex");
 }
 
 type Db = Prisma.TransactionClient | typeof import("@/lib/db").db;

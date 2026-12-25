@@ -432,6 +432,9 @@ export async function submitTask(input: {
       model: input.model?.trim(),
       source: input.source,
       gates,
+      fence: lease.fence,
+      gateRunId: gateRun.id,
+      policyDigest: gateRun.configDigest,
     }, tx);
 
     const submission = await tx.submission.create({

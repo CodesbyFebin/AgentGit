@@ -82,5 +82,48 @@ else
   chk "tamper names the leaf and signature" "$(echo "$T" | jq -r '.v2.reasons | join(",")')" "sha256_leaf_mismatch,ed25519_signature_invalid"
 fi
 
+# ── RC3.2: signing-key lifecycle, pinned trust anchor, offline verifier ──
+KEYS=$(api $JAR $BASE/api/keys/signing)
+OLDKID=$(echo "$KEYS" | jq -r '.keys[0].id')
+OLDFP=$(echo "$KEYS" | jq -r '.keys[0].fingerprint')
+chk "signing key listed with a sha256 fingerprint" "$([ ${#OLDFP} -eq 64 ] && echo yes)" yes
+
+# a receipt signed by the key that is about to be retired
+R4=$(submit_one "rc3 retired" e)
+LEAF4=$(echo "$R4" | jq -r .leafHex)
+
+api $JAR -X POST $BASE/api/keys/signing > $W/rotated.json
+NEWKID=$(jq -r '.keys[] | select(.active) | .id' $W/rotated.json)
+NEWPEM=$(jq -r '.keys[] | select(.active) | .publicKeyPem' $W/rotated.json)
+NEWFP=$(jq -r '.keys[] | select(.active) | .fingerprint' $W/rotated.json)
+chk "rotation mints a new active key" "$([ "$NEWKID" != "$OLDKID" ] && echo new)" new
+chk "the old key is retired, not revoked" "$(jq -r --arg id "$OLDKID" '.keys[] | select(.id==$id) | (.retiredAt != null and .revokedAt == null)' $W/rotated.json)" true
+
+R3=$(submit_one "rc3 rotated" c)
+LEAF3=$(echo "$R3" | jq -r .leafHex)
+chk "receipt after rotation is signed by the new key" "$(api $JAR $BASE/api/receipts/$LEAF3 | jq -r .v2.signer.keyId)" "$NEWKID"
+chk "receipt after rotation verifies" "$(api $JAR $BASE/api/receipts/$LEAF3 | jq -r .v2.verified)" true
+chk "retired key still verifies older receipts" "$(api $JAR $BASE/api/receipts/$LEAF4 | jq -r .v2.verified)" true
+
+# evidence bound into the signed body: fence, gate run, policy digest
+EV=$(api $JAR $BASE/api/receipts/$LEAF3 | jq -c '.v2.body | {fence, gate_run_id, policy_digest}')
+chk "v2 body binds the lease fence" "$(echo "$EV" | jq -r '.fence > 0')" true
+chk "v2 body binds the gate run id" "$(echo "$EV" | jq -r '.gate_run_id | length > 5')" true
+chk "v2 body binds the gate policy digest" "$(echo "$EV" | jq -r '.policy_digest | length')" 64
+
+# offline verifier: body + signature + pinned public key, no server
+api $JAR $BASE/api/receipts/$LEAF3 | jq '{body: .v2.body, signature: .v2.signature}' > $W/offline.json
+printf '%s\n' "$NEWPEM" > $W/key.pem
+chk "offline verifier accepts the receipt" "$(node scripts/verify-receipt.mjs $W/offline.json $W/key.pem --fingerprint $NEWFP | jq -r .verified)" true
+chk "offline verifier rejects a wrong pinned fingerprint" "$(node scripts/verify-receipt.mjs $W/offline.json $W/key.pem --fingerprint $OLDFP | jq -r .verified)" false
+jq '.body.commit = "0000000000000000000000000000000000000000"' $W/offline.json > $W/offline-bad.json
+chk "offline verifier rejects a tampered body" "$(node scripts/verify-receipt.mjs $W/offline-bad.json $W/key.pem | jq -r .verified)" false
+
+# revocation: a compromised key stops verifying
+api $JAR -X POST $BASE/api/keys/signing/$OLDKID/revoke > /dev/null
+chk "revoked key's receipts fail verification" "$(api $JAR $BASE/api/receipts/$LEAF4 | jq -r .v2.verified)" false
+chk "revocation is reported" "$(api $JAR $BASE/api/receipts/$LEAF4 | jq -r '.v2.reasons | join(",") | contains("signer_revoked")')" true
+chk "receipts from the active key still verify" "$(api $JAR $BASE/api/receipts/$LEAF3 | jq -r .v2.verified)" true
+
 echo "----- $pass passed, $fail failed -----"
 [ "$fail" -eq 0 ]
