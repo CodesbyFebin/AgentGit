@@ -100,7 +100,7 @@ chk "rotation mints a new active key" "$([ "$NEWKID" != "$OLDKID" ] && echo new)
 chk "the old key is retired, not revoked" "$(jq -r --arg id "$OLDKID" '.keys[] | select(.id==$id) | (.retiredAt != null and .revokedAt == null)' $W/rotated.json)" true
 
 R3=$(submit_one "rc3 rotated" c)
-LEAF3=$(echo "$R3" | jq -r .leafHex)
+LEAF3=$(echo "$R3" | jq -r .leafHex); RID3=$(echo "$R3" | jq -r .receiptId)
 chk "receipt after rotation is signed by the new key" "$(api $JAR $BASE/api/receipts/$LEAF3 | jq -r .v2.signer.keyId)" "$NEWKID"
 chk "receipt after rotation verifies" "$(api $JAR $BASE/api/receipts/$LEAF3 | jq -r .v2.verified)" true
 chk "retired key still verifies older receipts" "$(api $JAR $BASE/api/receipts/$LEAF4 | jq -r .v2.verified)" true
@@ -124,6 +124,39 @@ api $JAR -X POST $BASE/api/keys/signing/$OLDKID/revoke > /dev/null
 chk "revoked key's receipts fail verification" "$(api $JAR $BASE/api/receipts/$LEAF4 | jq -r .v2.verified)" false
 chk "revocation is reported" "$(api $JAR $BASE/api/receipts/$LEAF4 | jq -r '.v2.reasons | join(",") | contains("signer_revoked")')" true
 chk "receipts from the active key still verify" "$(api $JAR $BASE/api/receipts/$LEAF3 | jq -r .v2.verified)" true
+
+# ── anchor semantics: pinned vs unpinned ─────────────────────────
+chk "unpinned verification is labelled unpinned" "$(node scripts/verify-receipt.mjs $W/offline.json $W/key.pem | jq -r .anchor)" unpinned
+chk "unpinned verification is not a trusted anchor" "$(node scripts/verify-receipt.mjs $W/offline.json $W/key.pem | jq -r .anchorTrusted)" false
+chk "strict mode refuses an unpinned key" "$(node scripts/verify-receipt.mjs $W/offline.json $W/key.pem --require-anchor | jq -r .verified)" false
+chk "pinned key is a trusted anchor" "$(node scripts/verify-receipt.mjs $W/offline.json $W/key.pem --fingerprint $NEWFP | jq -r .anchorTrusted)" true
+
+# ── tampering with signed evidence breaks the signature ──────────
+for field in fence gate_run_id policy_digest; do
+  jq --arg f "$field" '.body[$f] = (if (.body[$f] | type) == "number" then 999999 else "tampered" end)' $W/offline.json > $W/offline-$field.json
+  chk "tampered $field is rejected" "$(node scripts/verify-receipt.mjs $W/offline-$field.json $W/key.pem | jq -r .verified)" false
+done
+
+# ── unauthorised key administration ──────────────────────────────
+chk "an agent key cannot rotate signing keys" "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "authorization: Bearer $KEY" $BASE/api/keys/signing)" 403
+chk "an agent key cannot revoke a signing key" "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "authorization: Bearer $KEY" $BASE/api/keys/signing/$NEWKID/revoke)" 403
+api $W/other.txt -d "{\"email\":\"other-$SUF@example.com\",\"password\":\"password12345\",\"name\":\"other\"}" $BASE/api/auth/signup > /dev/null
+chk "another account cannot revoke this key" "$(api $W/other.txt -X POST $BASE/api/keys/signing/$NEWKID/revoke | jq -r .error)" "signing_key_not_found"
+
+# ── concurrent rotation leaves exactly one active key ────────────
+for i in 1 2 3 4; do api $JAR -X POST $BASE/api/keys/signing > /dev/null & done
+wait
+chk "concurrent rotation leaves one active key" "$(api $JAR $BASE/api/keys/signing | jq -r '[.keys[] | select(.active)] | length')" 1
+
+if [ -z "$DB" ]; then
+  echo "SKIP  cross-account signer check (DATABASE_URL not set)"
+else
+  # a receipt pointing at a key that belongs to another account is not trusted
+  sql "INSERT INTO \"SigningKey\" (id, ownerId, algorithm, publicKeyPem, privateKeyPem, createdAt) SELECT 'sk-other-$SUF', 'other-account-$SUF', algorithm, publicKeyPem, privateKeyPem, createdAt FROM \"SigningKey\" WHERE id='$NEWKID'"
+  sql "UPDATE \"Receipt\" SET signerKeyId='sk-other-$SUF' WHERE id=$RID3"
+  chk "a key from another account is not trusted" "$(api $JAR $BASE/api/receipts/$LEAF3 | jq -r .v2.verified)" false
+  chk "cross-account signer is named" "$(api $JAR $BASE/api/receipts/$LEAF3 | jq -r '.v2.reasons | join(",") | contains("signer_not_trusted")')" true
+fi
 
 echo "----- $pass passed, $fail failed -----"
 [ "$fail" -eq 0 ]

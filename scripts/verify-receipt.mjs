@@ -2,7 +2,12 @@
 /**
  * Offline receipt verifier — no server, no shared secret.
  *
- *   node scripts/verify-receipt.mjs <receipt.json> <public-key.pem> [--fingerprint <sha256>]
+ *   node scripts/verify-receipt.mjs <receipt.json> <public-key.pem> [--fingerprint <sha256>] [--require-anchor]
+ *
+ * Modes: with --fingerprint the key is pinned to a fingerprint you trust and
+ * `anchor` is "pinned"; without it the result proves only that the signature
+ * matches the supplied key (`anchor` "unpinned") — signature integrity, not
+ * signer identity. --require-anchor refuses the unpinned case outright.
  *
  * receipt.json is the v2 evidence object: { "body": { …agentgit/receipt.v2… },
  * "signature": "<base64 ed25519>" } — the `v2.body` and `v2.signature` fields
@@ -54,8 +59,19 @@ try {
 const fingerprint = createHash("sha256").update(pem, "utf8").digest("hex");
 const pinIndex = rest.indexOf("--fingerprint");
 const pinned = pinIndex >= 0 ? rest[pinIndex + 1] : null;
-const fingerprintMatches = pinned ? pinned === fingerprint : true;
+const requireAnchor = rest.includes("--require-anchor");
+const anchor = pinned ? "pinned" : "unpinned";
+const anchorTrusted = pinned ? pinned === fingerprint : false;
+const anchorOk = pinned ? anchorTrusted : !requireAnchor;
 
-const out = { leaf, signatureValid, fingerprint, fingerprintMatches, verified: signatureValid && fingerprintMatches };
+const out = {
+  leaf,
+  signatureValid,
+  fingerprint,
+  anchor,
+  anchorTrusted,
+  anchorOk,
+  verified: signatureValid && anchorOk,
+};
 console.log(JSON.stringify(out, null, 2));
 process.exit(out.verified ? 0 : 1);
