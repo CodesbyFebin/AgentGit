@@ -6,7 +6,7 @@
  * agentgit.receipt.v1 bound to the new commit.
  */
 import { assertName, listRefs, repoPath } from "@/lib/git/store";
-import { decodeBody, declaredBodyTooLarge, runRpc, serviceHeaders, tooLargeResponse } from "@/lib/git/protocol";
+import { decodeBody, readRequestBody, runRpc, serviceHeaders, tooLargeResponse } from "@/lib/git/protocol";
 import { accessFor, challenge, gitPrincipal } from "@/lib/git/auth";
 import { getGitRepo, syncMeta } from "@/lib/git/repos";
 import { recordPushReceipts } from "@/lib/git/receipts";
@@ -53,10 +53,9 @@ export async function POST(
     });
   }
 
-  if (declaredBodyTooLarge(req)) return new Response("request body too large\n", { status: 413 });
   let body: Buffer;
   try {
-    body = decodeBody(Buffer.from(await req.arrayBuffer()), req.headers.get("content-encoding"));
+    body = decodeBody(await readRequestBody(req), req.headers.get("content-encoding"));
   } catch (e) {
     const tooLarge = tooLargeResponse(e);
     if (tooLarge) return tooLarge;

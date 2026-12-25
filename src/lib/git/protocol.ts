@@ -94,6 +94,30 @@ export function decodeBody(raw: Buffer, encoding: string | null): Buffer {
   return raw;
 }
 
+/**
+ * Read a request body with a hard ceiling, whether or not the client declared
+ * a Content-Length: the stream is aborted as soon as the limit is crossed, so
+ * an undeclared chunked body cannot be buffered without bound.
+ */
+export async function readRequestBody(req: Request): Promise<Buffer> {
+  if (declaredBodyTooLarge(req)) throw new PayloadTooLargeError(MAX_REQUEST_BYTES);
+  const reader = req.body?.getReader();
+  if (!reader) return Buffer.alloc(0);
+  const chunks: Buffer[] = [];
+  let total = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > MAX_REQUEST_BYTES) {
+      await reader.cancel().catch(() => {});
+      throw new PayloadTooLargeError(MAX_REQUEST_BYTES);
+    }
+    chunks.push(Buffer.from(value));
+  }
+  return Buffer.concat(chunks);
+}
+
 /** Refuse a declared-oversized body before it is read into memory. */
 export function declaredBodyTooLarge(req: Request): boolean {
   const declared = Number(req.headers.get("content-length") ?? "");

@@ -1,6 +1,6 @@
 /** GET /api/receipts/:id — proof.json for one receipt (id or leaf hex). */
 import { db } from "@/lib/db";
-import { getProof } from "@/lib/server-receipts";
+import { getProof, verifyReceiptV2 } from "@/lib/server-receipts";
 import { fail, handleError, ok, requireAccount } from "@/lib/api";
 
 export const dynamic = "force-dynamic";
@@ -18,7 +18,8 @@ export async function GET(req: Request, { params }: { params: Promise<{ id: stri
     const result = await getProof(ownerId, leaf);
     if (!result.ok || !result.proof) return fail("receipt_not_found", 404);
     const row = await db.receipt.findFirst({ where: { leaf, chainKey: ownerId } });
-    return ok({ proof: result.proof, verified: result.verified, signature: row?.signature ?? null });
+    const v2 = row ? await verifyReceiptV2(row) : null;
+    return ok({ proof: result.proof, verified: result.verified, signature: row?.signature ?? null, v2 });
   } catch (e) {
     return handleError(e);
   }

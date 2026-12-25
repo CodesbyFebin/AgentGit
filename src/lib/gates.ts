@@ -9,6 +9,7 @@
  * Commands come from the repository's own `gateCommands` JSON, set by an
  * admin; nothing an agent submits can change them or stand in for a run.
  */
+import { createHash } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import os from "node:os";
@@ -53,6 +54,13 @@ export function parseGateCommands(raw: unknown): GateCommands {
 
 export function gateCommandsConfigured(commands: GateCommands): boolean {
   return COMMAND_KEYS.some((key) => Boolean(commands[key]));
+}
+
+/** Digest of the exact command set. A run only counts while the repository's
+ *  gate configuration still hashes to the same value. */
+export function gateConfigDigest(commands: GateCommands): string {
+  const canonical = COMMAND_KEYS.map((key) => [key, commands[key] ?? null] as const);
+  return createHash("sha256").update(JSON.stringify(canonical)).digest("hex");
 }
 
 export interface CommandResult {
@@ -183,6 +191,7 @@ export async function recordGateRun(opts: {
       repoId: opts.repo.id,
       commit: opts.commit,
       pullId: opts.pullId ?? null,
+      configDigest: gateConfigDigest(commands),
       status: verdict.status,
       build: verdict.build,
       testsPass: verdict.testsPass,

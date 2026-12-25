@@ -1,6 +1,6 @@
 /** POST /<owner>/<repo>.git/git-upload-pack — clone / fetch (negotiation RPC). */
 import { assertName, repoPath } from "@/lib/git/store";
-import { decodeBody, declaredBodyTooLarge, runRpc, serviceHeaders, tooLargeResponse } from "@/lib/git/protocol";
+import { decodeBody, readRequestBody, runRpc, serviceHeaders, tooLargeResponse } from "@/lib/git/protocol";
 import { accessFor, challenge, gitPrincipal } from "@/lib/git/auth";
 import { getGitRepo } from "@/lib/git/repos";
 
@@ -30,10 +30,9 @@ export async function POST(
     return new Response("authentication required\n", { status: 401, headers: challenge() });
   }
 
-  if (declaredBodyTooLarge(req)) return new Response("request body too large\n", { status: 413 });
   let body: Buffer;
   try {
-    body = decodeBody(Buffer.from(await req.arrayBuffer()), req.headers.get("content-encoding"));
+    body = decodeBody(await readRequestBody(req), req.headers.get("content-encoding"));
   } catch (e) {
     const tooLarge = tooLargeResponse(e);
     if (tooLarge) return tooLarge;

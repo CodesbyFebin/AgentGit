@@ -127,7 +127,17 @@ api $W/maint.txt -d '{"state":"approved"}' $BADURL/reviews > /dev/null
 chk "old gate run does not cover the new head" \
   "$(api $JAR -X POST -d '{"strategy":"merge"}' $BADURL/merge | jq -r .error)" "gates_required"
 chk "new head gate run passes" "$(api $W/maint.txt -X POST $BADURL/gates | jq -r .verdict.status)" "passed"
+api $JAR -X PATCH -d '{"gateCommands":{"build":"node -p 2","tests":"node -p 1","lint":"true"}}' $BASE/api/git/repos/$OWNER/$GREPO > /dev/null
+chk "changed gate configuration invalidates the run" \
+  "$(api $JAR -X POST -d '{"strategy":"merge"}' $BADURL/merge | jq -r .error)" "gates_stale"
+api $JAR -X PATCH -d "{\"gateCommands\":$PASSING}" $BASE/api/git/repos/$OWNER/$GREPO > /dev/null
 chk "merge succeeds on the gated head" "$(api $JAR -X POST -d '{"strategy":"merge"}' $BADURL/merge | jq -r .ok)" true
+
+# a chunked body with no content-length is cut off at the streaming limit
+python3 -c "import sys; sys.stdout.buffer.write(b'\\0' * (70 * 1024 * 1024))" > $W/big.bin
+chk "chunked body over the limit refused with 413" \
+  "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "authorization: Bearer $OKEY" -H 'Transfer-Encoding: chunked' --data-binary @$W/big.bin "$BASE/$OWNER/$GREPO.git/git-upload-pack")" \
+  "413"
 
 # ── 4. concurrent reviews from one reviewer count once ───────────
 git -c user.name=Owner -c user.email=o@example.com checkout -q -b feature/reviews main

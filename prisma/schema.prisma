@@ -186,6 +186,11 @@ model Receipt {
   agentId      String?
   taskId       Int?
   signature    String? // HMAC-SHA256 over the leaf (receipt_signature)
+  version      Int      @default(1) // 1 = XXH64 leaf + HMAC · 2 = adds SHA-256 leaf + Ed25519
+  sha256Leaf   String? // 64-hex SHA-256 leaf (v2)
+  prevSha256   String? // 64-hex previous v2 leaf — the v2 hash chain link
+  ed25519Sig   String? // base64 Ed25519 signature over the v2 body
+  signerKeyId  String? // the SigningKey that produced ed25519Sig
   createdAt    DateTime @default(now())
 
   task        Task?        @relation(fields: [taskId], references: [id])
@@ -337,10 +342,23 @@ model GateRun {
   testsPass  Boolean  @default(false)
   lintClean  Boolean  @default(false)
   verdictJson String
+  configDigest String @default("") // sha256 of the gate commands that were run
   durationMs Int      @default(0)
   createdAt  DateTime @default(now())
 
   @@index([repoId, commit])
+}
+
+model SigningKey {
+  id            String    @id @default(cuid())
+  ownerId       String
+  algorithm     String    @default("ed25519")
+  publicKeyPem  String
+  privateKeyPem String
+  createdAt     DateTime  @default(now())
+  retiredAt     DateTime?
+
+  @@index([ownerId, retiredAt])
 }
 
 model RateLimit {

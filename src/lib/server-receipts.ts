@@ -10,6 +10,7 @@
 import type { Prisma } from "@prisma/client";
 import { signLeaf } from "@/lib/auth";
 import { db } from "@/lib/db";
+import { signingKeyFor, v2Body, v2LeafHex, signV2, verifyV2Signature } from "@/lib/signing";
 import {
   gateBitmask,
   type GateVerdict,
@@ -190,9 +191,42 @@ export async function submitReceipt(opts: {
   const leafHex = toHex16(leaf);
 
   const signature = opts.chainKey.startsWith("demo:") ? null : signLeaf(leafHex);
+
+  // v2: SHA-256 leaf chained to the previous v2 leaf, signed with the
+  // account's Ed25519 key. The v1 fields above are untouched, so historical
+  // receipts and every existing verifier keep working.
+  let v2: { sha256Leaf: string; prevSha256: string | null; ed25519Sig: string; signerKeyId: string } | null = null;
+  if (!opts.chainKey.startsWith("demo:")) {
+    const signer = await signingKeyFor(tx, opts.chainKey);
+    const previous = await tx.receipt.findFirst({
+      where: { chainKey: opts.chainKey, sha256Leaf: { not: null } },
+      orderBy: { id: "desc" },
+      select: { sha256Leaf: true },
+    });
+    const body = v2Body({
+      chain: opts.chainKey,
+      commit: receipt.commit,
+      task_spec_hash: receipt.taskSpecHash,
+      code_hash: receipt.codeHash,
+      output_hash: receipt.outputHash,
+      model: receipt.model,
+      timestamp: timestamp.toString(),
+      gate_bitmask: gateBitmask(receipt.gates),
+      prev_sha256: previous?.sha256Leaf ?? null,
+    });
+    v2 = {
+      sha256Leaf: v2LeafHex(body),
+      prevSha256: body.prev_sha256,
+      ed25519Sig: signV2(body, signer.privateKeyPem),
+      signerKeyId: signer.id,
+    };
+  }
+
   const row = await tx.receipt.create({
     data: {
       chainKey: opts.chainKey,
+      version: v2 ? 2 : 1,
+      ...(v2 ?? {}),
       taskId: opts.taskId,
       agentId: opts.agentId,
       gateBitmask: gateBitmask(receipt.gates),
@@ -212,6 +246,64 @@ export async function submitReceipt(opts: {
     },
   });
   return { id: row.id, leafHex, receipt, signature };
+}
+
+/** Verify a receipt's v2 body: recomputed SHA-256 leaf, chain link, Ed25519 signature. */
+export async function verifyReceiptV2(row: {
+  id: number;
+  chainKey: string | null;
+  commit: string;
+  taskSpecHash: string;
+  codeHash: string;
+  outputHash: string;
+  model: string;
+  timestamp: bigint;
+  gateBitmask: number;
+  version: number;
+  sha256Leaf: string | null;
+  prevSha256: string | null;
+  ed25519Sig: string | null;
+  signerKeyId: string | null;
+}): Promise<{ version: number; present: boolean; leafMatches: boolean; chainLinked: boolean; signatureValid: boolean; verified: boolean; reasons: string[] }> {
+  if (row.version < 2 || !row.sha256Leaf) {
+    return { version: 1, present: false, leafMatches: false, chainLinked: false, signatureValid: false, verified: false, reasons: ["v2_absent"] };
+  }
+  const reasons: string[] = [];
+  const body = v2Body({
+    chain: row.chainKey ?? "",
+    commit: row.commit,
+    task_spec_hash: row.taskSpecHash,
+    code_hash: row.codeHash,
+    output_hash: row.outputHash,
+    model: row.model,
+    timestamp: row.timestamp.toString(),
+    gate_bitmask: row.gateBitmask,
+    prev_sha256: row.prevSha256,
+  });
+  const leafMatches = v2LeafHex(body) === row.sha256Leaf;
+  if (!leafMatches) reasons.push("sha256_leaf_mismatch");
+
+  const previous = await db.receipt.findFirst({
+    where: { chainKey: row.chainKey ?? undefined, sha256Leaf: { not: null }, id: { lt: row.id } },
+    orderBy: { id: "desc" },
+    select: { sha256Leaf: true },
+  });
+  const chainLinked = (previous?.sha256Leaf ?? null) === row.prevSha256;
+  if (!chainLinked) reasons.push("v2_chain_broken");
+
+  const signer = row.signerKeyId ? await db.signingKey.findUnique({ where: { id: row.signerKeyId } }) : null;
+  const signatureValid = Boolean(signer && row.ed25519Sig && verifyV2Signature(body, row.ed25519Sig, signer.publicKeyPem));
+  if (!signatureValid) reasons.push("ed25519_signature_invalid");
+
+  return {
+    version: 2,
+    present: true,
+    leafMatches,
+    chainLinked,
+    signatureValid,
+    verified: leafMatches && chainLinked && signatureValid,
+    reasons,
+  };
 }
 
 /** Build the canonical proof.json for a receipt — the evidence object

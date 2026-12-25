@@ -11,7 +11,7 @@ import { db } from "@/lib/db";
 import { record } from "@/lib/audit";
 import { isProtected, roleFor, atLeast } from "@/lib/rbac";
 import { recordPushReceipts } from "@/lib/git/receipts";
-import { gateCommandsConfigured, latestGateRun, parseGateCommands } from "@/lib/gates";
+import { gateCommandsConfigured, gateConfigDigest, latestGateRun, parseGateCommands } from "@/lib/gates";
 import { GitError, aheadBehind, branchExists, commitTree, diffFiles, diffPatch, headCommit, isAncestor, listRefs, mergeTrees, treeOf, updateRef } from "@/lib/git/store";
 
 export type MergeStrategy = "merge" | "squash" | "fast-forward";
@@ -137,9 +137,11 @@ export async function pullDetail(repo: RepoRow, number: number) {
   const patch = base && head ? await diffPatch(repo.owner, repo.name, base, head) : "";
   const { approvals, changesRequested } = approvalSummary(pr.reviews, head ?? pr.headSha, pr.headSha);
   const headMoved = !!head && head !== pr.headSha;
-  const gatesConfigured = gateCommandsConfigured(parseGateCommands(repo.gateCommands));
+  const gateCommands = parseGateCommands(repo.gateCommands);
+  const gatesConfigured = gateCommandsConfigured(gateCommands);
   const gateRun = gatesConfigured && head ? await latestGateRun(repo.id, head) : null;
-  const gatesPassed = !gatesConfigured || gateRun?.status === "passed";
+  const gatesCurrent = Boolean(gateRun && gateRun.configDigest === gateConfigDigest(gateCommands));
+  const gatesPassed = !gatesConfigured || (gatesCurrent && gateRun?.status === "passed");
 
   return {
     pr,
@@ -149,7 +151,7 @@ export async function pullDetail(repo: RepoRow, number: number) {
     branchHeads: { base, head },
     baseMoved: !!base && base !== pr.baseSha,
     headMoved,
-    gates: { configured: gatesConfigured, passed: gatesPassed, run: gateRun },
+    gates: { configured: gatesConfigured, passed: gatesPassed, current: gatesCurrent, run: gateRun },
     canMerge:
       pr.status === "open" &&
       !!base &&
@@ -247,6 +249,10 @@ export async function mergePullRequest(opts: {
   if (gateCommandsConfigured(gateCommands)) {
     const gateRun = await latestGateRun(repo.id, head);
     if (!gateRun) throw new GitError("gates_required", 409, { commit: head });
+    if (gateRun.configDigest !== gateConfigDigest(gateCommands)) {
+      // the gate configuration changed after this run — it no longer counts
+      throw new GitError("gates_stale", 409, { commit: head, run: gateRun.id });
+    }
     if (gateRun.status !== "passed") {
       throw new GitError("gates_not_passed", 409, { commit: head, run: gateRun.id, status: gateRun.status });
     }
