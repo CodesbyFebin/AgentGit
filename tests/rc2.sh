@@ -119,6 +119,13 @@ if [ "${AG_GATE_ISOLATION:-unshare}" != "none" ]; then
   # gate commands run without a network namespace route: a network call fails
   api $JAR -X PATCH -d '{"gateCommands":{"build":"node -p 1","tests":"curl -s -m 3 http://example.com","lint":"true"}}' $BASE/api/git/repos/$OWNER/$GREPO > /dev/null
   chk "gate sandbox has no network" "$(api $W/maint.txt -X POST $BADURL/gates | jq -r .verdict.testsPass)" false
+  if [ -n "${DATABASE_URL:-}" ]; then
+    DBFILE="${DATABASE_URL#file:}"
+    api $JAR -X PATCH -d "{\"gateCommands\":{\"build\":\"node -p 1\",\"tests\":\"test -e $DBFILE\",\"lint\":\"true\"}}" $BASE/api/git/repos/$OWNER/$GREPO > /dev/null
+    chk "gate sandbox cannot see the host database" "$(api $W/maint.txt -X POST $BADURL/gates | jq -r .verdict.testsPass)" false
+  fi
+  api $JAR -X PATCH -d '{"gateCommands":{"build":"test -d /mnt/work && node -p 1","tests":"node -p 1","lint":"true"}}' $BASE/api/git/repos/$OWNER/$GREPO > /dev/null
+  chk "checkout is mounted inside the sandbox" "$(api $W/maint.txt -X POST $BADURL/gates | jq -r .verdict.status)" "passed"
 fi
 api $JAR -X PATCH -d "{\"gateCommands\":$FAILING}" $BASE/api/git/repos/$OWNER/$GREPO > /dev/null
 BRUN=$(api $W/maint.txt -X POST $BADURL/gates)

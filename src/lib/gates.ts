@@ -33,21 +33,57 @@ const COMMAND_KEYS: (keyof GateCommands)[] = ["build", "tests", "lint"];
 /**
  * Isolation backend. Repository-controlled commands run inside an
  * unprivileged user namespace with no network, a fresh PID namespace, a
- * memory cap and a CPU cap. If the kernel cannot provide that, the gates
- * refuse to run at all — there is no fallback to running them on the host.
- * `AG_GATE_ISOLATION=none` disables isolation for a test harness only.
+ * read-only view of the system directories, an empty /tmp, /home, /root,
+ * /var, /run, /srv, /opt and /scratch, and a writable copy of the checkout
+ * alone. Memory and CPU are capped with ulimit. If the kernel cannot provide
+ * the sandbox the gates refuse to run — there is no fallback to the host.
+ * `AG_GATE_ISOLATION=none` is honoured only outside production, for a test
+ * harness whose kernel cannot create user namespaces.
  */
 const ISOLATION = (process.env.AG_GATE_ISOLATION ?? "unshare").toLowerCase();
+const ISOLATED = ISOLATION !== "none" || process.env.NODE_ENV === "production";
 const MEMORY_MB = (() => {
   const raw = Number(process.env.AG_GATE_MEMORY_MB);
   return Number.isFinite(raw) && raw >= 64 ? Math.min(raw, 16384) : 2048;
 })();
 
+/** Runs inside the namespace: lock down the filesystem, then exec the command. */
+const SANDBOX_SCRIPT = `set -eu
+mount --make-rprivate /
+for d in /usr /bin /sbin /lib /lib64 /etc; do
+  if [ -d "$d" ]; then mount --bind "$d" "$d"; mount -o remount,bind,ro "$d"; fi
+done
+mount -t tmpfs tmpfs /mnt
+mkdir -p /mnt/work
+mount --bind "$AG_GATE_WORKDIR" /mnt/work
+for d in /tmp /home /root /var /run /srv /opt /scratch; do
+  if [ -d "$d" ]; then mount -t tmpfs tmpfs "$d" 2>/dev/null || true; fi
+done
+cd /mnt/work
+ulimit -v "$AG_GATE_MEM_KB"
+ulimit -t "$AG_GATE_CPU"
+exec /bin/bash -c "$AG_GATE_COMMAND"
+`;
+
 let isolationProbe: Promise<boolean> | null = null;
 function isolationAvailable(): Promise<boolean> {
   if (!isolationProbe) {
     isolationProbe = new Promise((resolve) => {
-      const probe = spawn("unshare", ["--user", "--map-root-user", "--net", "true"], { stdio: "ignore" });
+      const probe: ChildProcess = spawn(
+        "unshare",
+        ["--user", "--map-root-user", "--net", "--pid", "--fork", "--mount", "--mount-proc", "/bin/bash", "-c", SANDBOX_SCRIPT],
+        {
+          stdio: "ignore",
+          env: {
+            PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+            AG_GATE_WORKDIR: os.tmpdir(),
+            AG_GATE_MEM_KB: String(MEMORY_MB * 1024),
+            AG_GATE_CPU: "5",
+            AG_GATE_COMMAND: "true",
+            NODE_ENV: "test",
+          },
+        }
+      );
       probe.on("error", () => resolve(false));
       probe.on("close", (code) => resolve(code === 0));
     });
@@ -110,20 +146,29 @@ export interface GateVerdict {
  *  capped; the process group is killed on timeout; the child gets a minimal
  *  environment (no secrets) and no network. */
 async function runCommand(dir: string, command: string, timeoutMs: number): Promise<CommandResult> {
-  if (ISOLATION !== "none" && !(await isolationAvailable())) {
-    throw new GitError("gate_isolation_unavailable", 503, "no unprivileged user namespace: refusing to run gates on the host");
+  if (ISOLATED && !(await isolationAvailable())) {
+    throw new GitError("gate_isolation_unavailable", 503, "the kernel cannot create the gate sandbox: refusing to run gates on the host");
   }
-  const script = `ulimit -v ${MEMORY_MB * 1024} 2>/dev/null; ulimit -t ${Math.ceil(timeoutMs / 1000)} 2>/dev/null; ${command}`;
-  const argv =
-    ISOLATION === "none"
-      ? ["/bin/bash", ["-c", script]]
-      : ["unshare", ["--user", "--map-root-user", "--net", "--pid", "--fork", "--mount-proc", "/bin/bash", "-c", script]];
+  const sandboxEnv = {
+    PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
+    HOME: dir,
+    TMPDIR: dir,
+    CI: "1",
+    NODE_ENV: "test" as const,
+    AG_GATE_WORKDIR: dir,
+    AG_GATE_COMMAND: command,
+    AG_GATE_MEM_KB: String(MEMORY_MB * 1024),
+    AG_GATE_CPU: String(Math.ceil(timeoutMs / 1000)),
+  };
+  const argv: [string, string[]] = ISOLATED
+    ? ["unshare", ["--user", "--map-root-user", "--net", "--pid", "--fork", "--mount", "--mount-proc", "/bin/bash", "-c", SANDBOX_SCRIPT]]
+    : ["/bin/bash", ["-c", `set -eu; ulimit -v "$AG_GATE_MEM_KB"; ulimit -t "$AG_GATE_CPU"; cd "$AG_GATE_WORKDIR"; exec /bin/bash -c "$AG_GATE_COMMAND"`]];
   return new Promise((resolve) => {
     const started = Date.now();
-    const child: ChildProcess = spawn(argv[0] as string, argv[1] as string[], {
+    const child: ChildProcess = spawn(argv[0], argv[1], {
       cwd: dir,
       detached: true,
-      env: { PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin", HOME: dir, TMPDIR: os.tmpdir(), CI: "1", NODE_ENV: "test" },
+      env: sandboxEnv,
       stdio: ["ignore", "pipe", "pipe"],
     });
     let output = "";
