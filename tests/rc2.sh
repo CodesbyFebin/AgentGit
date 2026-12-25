@@ -115,6 +115,11 @@ eval $GIT git push -q http://x:$OKEY@$GHOST/$OWNER/$GREPO.git feature/bad 2>$W/p
 BADPR=$(api $JAR -d "{\"title\":\"bad\",\"sourceBranch\":\"feature/bad\",\"targetBranch\":\"main\"}" $BASE/api/git/repos/$OWNER/$GREPO/pulls | jq -r .pull.number)
 BADURL=$BASE/api/git/repos/$OWNER/$GREPO/pulls/$BADPR
 api $W/maint.txt -d '{"state":"approved"}' $BADURL/reviews > /dev/null
+if [ "${AG_GATE_ISOLATION:-unshare}" != "none" ]; then
+  # gate commands run without a network namespace route: a network call fails
+  api $JAR -X PATCH -d '{"gateCommands":{"build":"node -p 1","tests":"curl -s -m 3 http://example.com","lint":"true"}}' $BASE/api/git/repos/$OWNER/$GREPO > /dev/null
+  chk "gate sandbox has no network" "$(api $W/maint.txt -X POST $BADURL/gates | jq -r .verdict.testsPass)" false
+fi
 api $JAR -X PATCH -d "{\"gateCommands\":$FAILING}" $BASE/api/git/repos/$OWNER/$GREPO > /dev/null
 BRUN=$(api $W/maint.txt -X POST $BADURL/gates)
 chk "failing gate run is failed" "$(echo "$BRUN" | jq -r .verdict.status)" "failed"

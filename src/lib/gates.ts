@@ -30,6 +30,31 @@ const GATE_TIMEOUT_MS = (() => {
 const MAX_OUTPUT = 64 * 1024;
 const COMMAND_KEYS: (keyof GateCommands)[] = ["build", "tests", "lint"];
 
+/**
+ * Isolation backend. Repository-controlled commands run inside an
+ * unprivileged user namespace with no network, a fresh PID namespace, a
+ * memory cap and a CPU cap. If the kernel cannot provide that, the gates
+ * refuse to run at all — there is no fallback to running them on the host.
+ * `AG_GATE_ISOLATION=none` disables isolation for a test harness only.
+ */
+const ISOLATION = (process.env.AG_GATE_ISOLATION ?? "unshare").toLowerCase();
+const MEMORY_MB = (() => {
+  const raw = Number(process.env.AG_GATE_MEMORY_MB);
+  return Number.isFinite(raw) && raw >= 64 ? Math.min(raw, 16384) : 2048;
+})();
+
+let isolationProbe: Promise<boolean> | null = null;
+function isolationAvailable(): Promise<boolean> {
+  if (!isolationProbe) {
+    isolationProbe = new Promise((resolve) => {
+      const probe = spawn("unshare", ["--user", "--map-root-user", "--net", "true"], { stdio: "ignore" });
+      probe.on("error", () => resolve(false));
+      probe.on("close", (code) => resolve(code === 0));
+    });
+  }
+  return isolationProbe;
+}
+
 /** Accept a JSON object (or its string form) and keep only string commands. */
 export function parseGateCommands(raw: unknown): GateCommands {
   let value: unknown = raw;
@@ -81,12 +106,21 @@ export interface GateVerdict {
   results: CommandResult[];
 }
 
-/** Run one shell command in `dir`. Output is capped; the process group is
- *  killed on timeout; the child gets a minimal environment (no secrets). */
-function runCommand(dir: string, command: string, timeoutMs: number): Promise<CommandResult> {
+/** Run one shell command in `dir`, inside the isolation backend. Output is
+ *  capped; the process group is killed on timeout; the child gets a minimal
+ *  environment (no secrets) and no network. */
+async function runCommand(dir: string, command: string, timeoutMs: number): Promise<CommandResult> {
+  if (ISOLATION !== "none" && !(await isolationAvailable())) {
+    throw new GitError("gate_isolation_unavailable", 503, "no unprivileged user namespace: refusing to run gates on the host");
+  }
+  const script = `ulimit -v ${MEMORY_MB * 1024} 2>/dev/null; ulimit -t ${Math.ceil(timeoutMs / 1000)} 2>/dev/null; ${command}`;
+  const argv =
+    ISOLATION === "none"
+      ? ["/bin/bash", ["-c", script]]
+      : ["unshare", ["--user", "--map-root-user", "--net", "--pid", "--fork", "--mount-proc", "/bin/bash", "-c", script]];
   return new Promise((resolve) => {
     const started = Date.now();
-    const child: ChildProcess = spawn("/bin/bash", ["-c", command], {
+    const child: ChildProcess = spawn(argv[0] as string, argv[1] as string[], {
       cwd: dir,
       detached: true,
       env: { PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin", HOME: dir, TMPDIR: os.tmpdir(), CI: "1", NODE_ENV: "test" },
