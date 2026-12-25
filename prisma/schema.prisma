@@ -132,6 +132,7 @@ model Lease {
   expiresAt  DateTime
   status     String   @default("active") // active | released | expired | consumed
   renewals   Int      @default(0)
+  fence      Int      @default(0) // monotonic per task: higher fence = newer lease
   createdAt  DateTime @default(now())
 
   task  Task  @relation(fields: [taskId], references: [id], onDelete: Cascade)
@@ -213,6 +214,10 @@ model GitRepo {
   privateKeyPem String?
   /// comma separated branches where direct pushes are refused
   protectedBranches String @default("main")
+
+  // JSON: {"build": "...", "tests": "...", "lint": "..."} — commands the server
+  // runs itself against a checked-out commit (never self-reported by an agent).
+  gateCommands String @default("")
   /// approvals required before a pull request can merge into a protected branch
   requiredApprovals Int    @default(1)
   createdAt     DateTime @default(now())
@@ -320,6 +325,22 @@ model PullRequestReview {
   pull PullRequest @relation(fields: [pullId], references: [id], onDelete: Cascade)
 
   @@index([pullId])
+}
+
+model GateRun {
+  id         String   @id @default(cuid())
+  repoId     String
+  commit     String
+  pullId     Int?
+  status     String // passed | failed
+  build      Boolean  @default(false)
+  testsPass  Boolean  @default(false)
+  lintClean  Boolean  @default(false)
+  verdictJson String
+  durationMs Int      @default(0)
+  createdAt  DateTime @default(now())
+
+  @@index([repoId, commit])
 }
 
 model RateLimit {

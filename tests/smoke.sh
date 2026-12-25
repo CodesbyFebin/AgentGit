@@ -45,7 +45,7 @@ OV=$(curl -s -b $JAR -H 'content-type: application/json' -d '{"repoSlug":"agentg
 OVID=$(echo "$OV" | jq -r .task.id)
 chk "conflict on overlap" "$(curl -s -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d '{"ttlSeconds":300}' $BASE/api/tasks/$OVID/claim | jq -r .error)" lease_conflict
 
-chk "renew lease"         "$(curl -s -X PATCH -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d '{"ttlSeconds":600}' $BASE/api/leases/$LID | jq -r .lease.renewals)" 1
+chk "renew lease"         "$(curl -s -X PATCH -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d "{\"ttlSeconds\":600,\"leaseToken\":\"$LTOK\"}" $BASE/api/leases/$LID | jq -r .lease.renewals)" 1
 
 SUB=$(curl -s -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d "{\"output\":\"rotated AG_RECEIPT_SECRET, re-signed the chain head, 41 tests pass\",\"leaseToken\":\"$LTOK\",\"gates\":{\"build\":true,\"testsPass\":true,\"lintClean\":true,\"apiStable\":true,\"sizeOk\":true,\"testNotWeakened\":true}}" $BASE/api/tasks/$TID/submit)
 LEAF=$(echo "$SUB" | jq -r .leafHex)

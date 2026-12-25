@@ -94,6 +94,12 @@ export function decodeBody(raw: Buffer, encoding: string | null): Buffer {
   return raw;
 }
 
+/** Refuse a declared-oversized body before it is read into memory. */
+export function declaredBodyTooLarge(req: Request): boolean {
+  const declared = Number(req.headers.get("content-length") ?? "");
+  return Number.isFinite(declared) && declared > MAX_REQUEST_BYTES;
+}
+
 /** 413 when a body was refused for size; null otherwise. */
 export function tooLargeResponse(error: unknown): Response | null {
   if (error instanceof PayloadTooLargeError) {

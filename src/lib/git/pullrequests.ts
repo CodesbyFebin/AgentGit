@@ -11,6 +11,7 @@ import { db } from "@/lib/db";
 import { record } from "@/lib/audit";
 import { isProtected, roleFor, atLeast } from "@/lib/rbac";
 import { recordPushReceipts } from "@/lib/git/receipts";
+import { gateCommandsConfigured, latestGateRun, parseGateCommands } from "@/lib/gates";
 import { GitError, aheadBehind, branchExists, commitTree, diffFiles, diffPatch, headCommit, isAncestor, listRefs, mergeTrees, treeOf, updateRef } from "@/lib/git/store";
 
 export type MergeStrategy = "merge" | "squash" | "fast-forward";
@@ -59,6 +60,7 @@ type RepoRow = {
   defaultBranch: string;
   protectedBranches: string;
   requiredApprovals: number;
+  gateCommands: string;
   createdById: string | null;
   visibility: string;
 };
@@ -135,6 +137,9 @@ export async function pullDetail(repo: RepoRow, number: number) {
   const patch = base && head ? await diffPatch(repo.owner, repo.name, base, head) : "";
   const { approvals, changesRequested } = approvalSummary(pr.reviews, head ?? pr.headSha, pr.headSha);
   const headMoved = !!head && head !== pr.headSha;
+  const gatesConfigured = gateCommandsConfigured(parseGateCommands(repo.gateCommands));
+  const gateRun = gatesConfigured && head ? await latestGateRun(repo.id, head) : null;
+  const gatesPassed = !gatesConfigured || gateRun?.status === "passed";
 
   return {
     pr,
@@ -144,12 +149,14 @@ export async function pullDetail(repo: RepoRow, number: number) {
     branchHeads: { base, head },
     baseMoved: !!base && base !== pr.baseSha,
     headMoved,
+    gates: { configured: gatesConfigured, passed: gatesPassed, run: gateRun },
     canMerge:
       pr.status === "open" &&
       !!base &&
       !!head &&
       base === pr.baseSha &&
       !headMoved &&
+      gatesPassed &&
       approvals >= (isProtected(repo, pr.targetBranch) ? repo.requiredApprovals : 0) &&
       !changesRequested,
   };
@@ -234,6 +241,16 @@ export async function mergePullRequest(opts: {
     });
   }
   if (changesRequested) throw new GitError("changes_requested", 409);
+  // Gates are executed by the server for this exact head; a self-reported
+  // verdict never substitutes for a run.
+  const gateCommands = parseGateCommands(repo.gateCommands);
+  if (gateCommandsConfigured(gateCommands)) {
+    const gateRun = await latestGateRun(repo.id, head);
+    if (!gateRun) throw new GitError("gates_required", 409, { commit: head });
+    if (gateRun.status !== "passed") {
+      throw new GitError("gates_not_passed", 409, { commit: head, run: gateRun.id, status: gateRun.status });
+    }
+  }
   if (base !== pr.baseSha) {
     throw new GitError("base_branch_moved", 409, { expected: pr.baseSha, actual: base });
   }

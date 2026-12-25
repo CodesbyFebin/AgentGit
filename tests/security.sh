@@ -54,7 +54,7 @@ chk "submit with wrong lease token refused" \
   "$(curl -s -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d "{\"output\":\"x\",\"leaseToken\":\"00000000000000000000000000000000\",\"gates\":$GATES}" $BASE/api/tasks/$TID/submit | jq -r .error)" \
   "lease_token_invalid"
 
-curl -s -X DELETE -H "authorization: Bearer $KEY" $BASE/api/leases/$LID > /dev/null
+curl -s -X DELETE -H "authorization: Bearer $KEY" -H "x-lease-token: $LTOK" $BASE/api/leases/$LID > /dev/null
 CLAIM2=$(curl -s -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d '{"ttlSeconds":300}' $BASE/api/tasks/$TID/claim)
 LTOK2=$(echo "$CLAIM2" | jq -r .lease.token)
 chk "re-claim issues a new token" "$([ "$LTOK" != "$LTOK2" ] && echo new)" new
@@ -82,7 +82,7 @@ chk "equivalent path collides" \
 chk "parent path collides" \
   "$(curl -s -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d '{"ttlSeconds":300}' $BASE/api/tasks/$TC/claim | jq -r .error)" \
   "lease_conflict"
-curl -s -X DELETE -H "authorization: Bearer $KEY" $BASE/api/leases/$LID_A > /dev/null
+curl -s -X DELETE -H "authorization: Bearer $KEY" -H "x-lease-token: $(echo "$LEASEA" | jq -r .lease.token)" $BASE/api/leases/$LID_A > /dev/null
 
 # ── 3. git transport body limits ─────────────────────────────────
 GREPO="rc1-$SUF"

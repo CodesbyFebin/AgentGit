@@ -43,8 +43,12 @@ export function slugify(input: string): string {
  * refused — it would let a path escape its declared scope.
  */
 function canonicalScopePath(raw: string): string {
+  // NFC so that two spellings of the same Unicode path cannot slip past the
+  // overlap check; control characters and NUL are never a valid path.
+  const normalized = raw.trim().normalize("NFC").replace(/\\/g, "/");
+  if (/[\u0000-\u001f\u007f]/.test(normalized)) throw new ForgeError("invalid_scope", 400, { reason: "control_character" });
   const segments: string[] = [];
-  for (const segment of raw.trim().replace(/\\/g, "/").split("/")) {
+  for (const segment of normalized.split("/")) {
     if (!segment || segment === ".") continue;
     if (segment === "..") throw new ForgeError("invalid_scope", 400, { segment });
     segments.push(segment);
@@ -263,11 +267,15 @@ export async function claimTask(input: {
       });
     }
 
+    // Monotonic fence per task: every new lease is strictly newer than the
+    // last one, so a stale holder can never present an older fence.
+    const previous = await tx.lease.aggregate({ where: { taskId: task.id }, _max: { fence: true } });
     const lease = await tx.lease.create({
       data: {
         taskId: task.id,
         agentId: agent.id,
         token: crypto.randomUUID().replace(/-/g, ""),
+        fence: (previous._max.fence ?? 0) + 1,
         scope: task.scope,
         ttlSeconds: ttl,
         expiresAt: new Date(now.getTime() + ttl * 1000),
@@ -282,14 +290,13 @@ export async function claimTask(input: {
   });
 }
 
-export async function renewLease(input: { ownerId: string; leaseId: string; agentId?: string; ttlSeconds?: number; leaseToken?: string }) {
+export async function renewLease(input: { ownerId: string; leaseId: string; agentId?: string; ttlSeconds?: number; leaseToken: string }) {
+  if (!input.leaseToken?.trim()) throw new ForgeError("lease_token_required", 400);
   return db.$transaction(async (tx) => {
     const lease = await tx.lease.findFirst({ where: { id: input.leaseId, task: { repo: { ownerId: input.ownerId } } } });
     if (!lease) throw new ForgeError("lease_not_found", 404);
     if (input.agentId && lease.agentId !== input.agentId) throw new ForgeError("lease_not_yours", 403);
-    if (input.leaseToken !== undefined && !tokensMatch(lease.token, input.leaseToken)) {
-      throw new ForgeError("lease_token_invalid", 409);
-    }
+    if (!tokensMatch(lease.token, input.leaseToken.trim())) throw new ForgeError("lease_token_invalid", 409);
     if (lease.status !== "active") throw new ForgeError("lease_not_active", 409, { status: lease.status });
     if (lease.expiresAt.getTime() < Date.now()) throw new ForgeError("lease_expired", 409);
     const ttl = Math.min(MAX_TTL, Math.max(MIN_TTL, Math.floor(input.ttlSeconds ?? lease.ttlSeconds)));
@@ -304,14 +311,13 @@ export async function renewLease(input: { ownerId: string; leaseId: string; agen
   });
 }
 
-export async function releaseLease(input: { ownerId: string; leaseId: string; agentId?: string; leaseToken?: string }) {
+export async function releaseLease(input: { ownerId: string; leaseId: string; agentId?: string; leaseToken: string }) {
+  if (!input.leaseToken?.trim()) throw new ForgeError("lease_token_required", 400);
   return db.$transaction(async (tx) => {
     const lease = await tx.lease.findFirst({ where: { id: input.leaseId, task: { repo: { ownerId: input.ownerId } } } });
     if (!lease) throw new ForgeError("lease_not_found", 404);
     if (input.agentId && lease.agentId !== input.agentId) throw new ForgeError("lease_not_yours", 403);
-    if (input.leaseToken !== undefined && !tokensMatch(lease.token, input.leaseToken)) {
-      throw new ForgeError("lease_token_invalid", 409);
-    }
+    if (!tokensMatch(lease.token, input.leaseToken.trim())) throw new ForgeError("lease_token_invalid", 409);
     if (lease.status !== "active") throw new ForgeError("lease_not_active", 409, { status: lease.status });
     await tx.lease.update({ where: { id: lease.id }, data: { status: "released" } });
     const task = await tx.task.findUnique({ where: { id: lease.taskId } });
