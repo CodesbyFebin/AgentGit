@@ -65,30 +65,36 @@ ulimit -t "$AG_GATE_CPU"
 exec /bin/bash -c "$AG_GATE_COMMAND"
 `;
 
-let isolationProbe: Promise<boolean> | null = null;
-function isolationAvailable(): Promise<boolean> {
-  if (!isolationProbe) {
-    isolationProbe = new Promise((resolve) => {
-      const probe: ChildProcess = spawn(
-        "unshare",
+export type IsolationLevel = "fs" | "net" | "none";
+
+let levelProbe: Promise<IsolationLevel> | null = null;
+
+/**
+ * Which sandbox this kernel can actually build:
+ *   fs  — user + mount + net + pid namespaces, read-only system dirs, masked
+ *         home/tmp/var, only the checkout writable
+ *   net — user + net + pid namespaces, no filesystem masking (a kernel that
+ *         refuses mount operations inside a user namespace)
+ *   none — neither; the gates refuse to run
+ */
+function isolationLevel(): Promise<IsolationLevel> {
+  if (!levelProbe) {
+    levelProbe = (async () => {
+      const run = (args: string[], env: Record<string, string>) =>
+        new Promise<boolean>((resolve) => {
+          const child: ChildProcess = spawn("unshare", args, { stdio: "ignore", env: { ...process.env, ...env } });
+          child.on("error", () => resolve(false));
+          child.on("close", (code) => resolve(code === 0));
+        });
+      if (await run(
         ["--user", "--map-root-user", "--net", "--pid", "--fork", "--mount", "--mount-proc", "/bin/bash", "-c", SANDBOX_SCRIPT],
-        {
-          stdio: "ignore",
-          env: {
-            PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
-            AG_GATE_WORKDIR: os.tmpdir(),
-            AG_GATE_MEM_KB: String(MEMORY_MB * 1024),
-            AG_GATE_CPU: "5",
-            AG_GATE_COMMAND: "true",
-            NODE_ENV: "test",
-          },
-        }
-      );
-      probe.on("error", () => resolve(false));
-      probe.on("close", (code) => resolve(code === 0));
-    });
+        { AG_GATE_WORKDIR: os.tmpdir(), AG_GATE_MEM_KB: String(MEMORY_MB * 1024), AG_GATE_CPU: "5", AG_GATE_COMMAND: "true" }
+      )) return "fs";
+      if (await run(["--user", "--map-root-user", "--net", "--pid", "--fork", "/bin/bash", "-c", "true"], {})) return "net";
+      return "none";
+    })();
   }
-  return isolationProbe;
+  return levelProbe;
 }
 
 /** Accept a JSON object (or its string form) and keep only string commands. */
@@ -135,6 +141,7 @@ export interface CommandResult {
 
 export interface GateVerdict {
   status: "passed" | "failed";
+  isolation: IsolationLevel;
   build: boolean;
   testsPass: boolean;
   lintClean: boolean;
@@ -145,10 +152,7 @@ export interface GateVerdict {
 /** Run one shell command in `dir`, inside the isolation backend. Output is
  *  capped; the process group is killed on timeout; the child gets a minimal
  *  environment (no secrets) and no network. */
-async function runCommand(dir: string, command: string, timeoutMs: number): Promise<CommandResult> {
-  if (ISOLATED && !(await isolationAvailable())) {
-    throw new GitError("gate_isolation_unavailable", 503, "the kernel cannot create the gate sandbox: refusing to run gates on the host");
-  }
+async function runCommand(dir: string, command: string, timeoutMs: number, level: IsolationLevel): Promise<CommandResult> {
   const sandboxEnv = {
     PATH: process.env.PATH ?? "/usr/local/bin:/usr/bin:/bin",
     HOME: dir,
@@ -160,9 +164,13 @@ async function runCommand(dir: string, command: string, timeoutMs: number): Prom
     AG_GATE_MEM_KB: String(MEMORY_MB * 1024),
     AG_GATE_CPU: String(Math.ceil(timeoutMs / 1000)),
   };
-  const argv: [string, string[]] = ISOLATED
-    ? ["unshare", ["--user", "--map-root-user", "--net", "--pid", "--fork", "--mount", "--mount-proc", "/bin/bash", "-c", SANDBOX_SCRIPT]]
-    : ["/bin/bash", ["-c", `set -eu; ulimit -v "$AG_GATE_MEM_KB"; ulimit -t "$AG_GATE_CPU"; cd "$AG_GATE_WORKDIR"; exec /bin/bash -c "$AG_GATE_COMMAND"`]];
+  const direct: [string, string[]] = ["/bin/bash", ["-c", `set -eu; ulimit -v "$AG_GATE_MEM_KB"; ulimit -t "$AG_GATE_CPU"; cd "$AG_GATE_WORKDIR"; exec /bin/bash -c "$AG_GATE_COMMAND"`]];
+  const argv: [string, string[]] =
+    level === "fs"
+      ? ["unshare", ["--user", "--map-root-user", "--net", "--pid", "--fork", "--mount", "--mount-proc", "/bin/bash", "-c", SANDBOX_SCRIPT]]
+      : level === "net"
+        ? ["unshare", ["--user", "--map-root-user", "--net", "--pid", "--fork", "/bin/bash", "-c", `set -eu; ulimit -v "$AG_GATE_MEM_KB"; ulimit -t "$AG_GATE_CPU"; cd "$AG_GATE_WORKDIR"; exec /bin/bash -c "$AG_GATE_COMMAND"`]]
+        : direct;
   return new Promise((resolve) => {
     const started = Date.now();
     const child: ChildProcess = spawn(argv[0], argv[1], {
@@ -229,6 +237,10 @@ export async function runCommitGates(opts: {
   commands: GateCommands;
 }): Promise<GateVerdict> {
   const started = Date.now();
+  const level = ISOLATED ? await isolationLevel() : "none";
+  if (ISOLATED && level === "none") {
+    throw new GitError("gate_isolation_unavailable", 503, "the kernel cannot create the gate sandbox: refusing to run gates on the host");
+  }
   const dir = await mkdtemp(path.join(os.tmpdir(), "agentgit-gates-"));
   try {
     await checkoutCommit(opts.owner, opts.name, opts.commit, dir);
@@ -237,7 +249,7 @@ export async function runCommitGates(opts: {
     for (const key of COMMAND_KEYS) {
       const command = opts.commands[key];
       if (!command) continue;
-      const result = await runCommand(dir, command, GATE_TIMEOUT_MS);
+      const result = await runCommand(dir, command, GATE_TIMEOUT_MS, level);
       results.push(result);
       byKey[key] = result.passed;
     }
@@ -245,6 +257,7 @@ export async function runCommitGates(opts: {
     const passed = configured.length > 0 && configured.every((key) => byKey[key]);
     return {
       status: passed ? "passed" : "failed",
+      isolation: level,
       build: byKey.build,
       testsPass: byKey.tests,
       lintClean: byKey.lint,
