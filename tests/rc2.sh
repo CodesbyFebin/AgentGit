@@ -47,8 +47,15 @@ chk "second lease has fence 2" "$(echo "$CLAIM2" | jq -r .lease.fence)" 2
 chk "old token cannot submit against the new lease" \
   "$(curl -s -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d "{\"output\":\"stale\",\"leaseToken\":\"$LTOK\",\"gates\":$GATES}" $BASE/api/tasks/$TID/submit | jq -r .error)" \
   "lease_token_invalid"
-chk "new token submits" \
-  "$(curl -s -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d "{\"output\":\"fresh\",\"leaseToken\":\"$LTOK2\",\"gates\":$GATES}" $BASE/api/tasks/$TID/submit | jq -r .pass)" true
+. "$(dirname "$0")/lib.sh"
+read _ _ GRUN <<< "$(gates_fixture $JAR "$OKEY" "$OWNER" "rc2-gate-$SUF" pass)"
+chk "submit without a gate run refused" \
+  "$(curl -s -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d "{\"output\":\"fresh\",\"leaseToken\":\"$LTOK2\",\"gates\":$GATES}" $BASE/api/tasks/$TID/submit | jq -r .error)" \
+  "gate_run_required"
+chk "self-reported gates alone do not complete the task" \
+  "$(curl -s -b $JAR $BASE/api/tasks/$TID | jq -r .task.status)" claimed
+chk "new token submits with a server gate run" \
+  "$(curl -s -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d "{\"output\":\"fresh\",\"leaseToken\":\"$LTOK2\",\"gateRunId\":\"$GRUN\",\"gates\":$GATES}" $BASE/api/tasks/$TID/submit | jq -r .pass)" true
 
 # ── 2. parallel claims: exactly one winner ───────────────────────
 A2=$(api $JAR -d "{\"handle\":\"rc2-agent2-$SUF\",\"model\":\"qwen3:8b\"}" $BASE/api/agents)

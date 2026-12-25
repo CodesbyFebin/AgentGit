@@ -15,8 +15,11 @@ function databaseUrl(): string | undefined {
   const raw = process.env.DATABASE_URL;
   if (!raw) return undefined;
   if (!raw.startsWith("file:")) return raw;
-  if (raw.includes("socket_timeout=")) return raw;
-  return `${raw}${raw.includes("?") ? "&" : "?"}socket_timeout=30&connection_limit=1`;
+  const additions: string[] = [];
+  if (!/[?&]socket_timeout=/.test(raw)) additions.push("socket_timeout=30");
+  if (!/[?&]connection_limit=/.test(raw)) additions.push("connection_limit=1");
+  if (!additions.length) return raw;
+  return `${raw}${raw.includes("?") ? "&" : "?"}${additions.join("&")}`;
 }
 
 export const db =

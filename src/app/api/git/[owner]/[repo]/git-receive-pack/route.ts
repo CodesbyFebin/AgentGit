@@ -11,6 +11,7 @@ import { accessFor, challenge, gitPrincipal } from "@/lib/git/auth";
 import { getGitRepo, syncMeta } from "@/lib/git/repos";
 import { recordPushReceipts } from "@/lib/git/receipts";
 import { consumeRateLimit, RateLimitError } from "@/lib/rate-limit";
+import { WRITE_RATE_LIMIT } from "@/lib/api";
 import { record } from "@/lib/audit";
 
 export const runtime = "nodejs";
@@ -45,7 +46,7 @@ export async function POST(
   }
 
   try {
-    await consumeRateLimit(`write:${principal.userId ?? principal.keyId}`, 120);
+    await consumeRateLimit(`write:${principal.userId ?? principal.keyId}`, WRITE_RATE_LIMIT);
   } catch (error) {
     if (!(error instanceof RateLimitError)) throw error;
     return new Response("rate limited\n", {

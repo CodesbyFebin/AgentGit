@@ -61,8 +61,10 @@ chk "re-claim issues a new token" "$([ "$LTOK" != "$LTOK2" ] && echo new)" new
 chk "stale lease token refused on re-claim" \
   "$(curl -s -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d "{\"output\":\"stale worker\",\"leaseToken\":\"$LTOK\",\"gates\":$GATES}" $BASE/api/tasks/$TID/submit | jq -r .error)" \
   "lease_token_invalid"
+. "$(dirname "$0")/lib.sh"
+read _ _ GRUN <<< "$(gates_fixture $JAR "$OKEY" "$OWNER" "sec-gate-$SUF" pass)"
 chk "current lease token accepted" \
-  "$(curl -s -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d "{\"output\":\"fenced submit ok\",\"leaseToken\":\"$LTOK2\",\"gates\":$GATES}" $BASE/api/tasks/$TID/submit | jq -r .pass)" \
+  "$(curl -s -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d "{\"output\":\"fenced submit ok\",\"leaseToken\":\"$LTOK2\",\"gateRunId\":\"$GRUN\",\"gates\":$GATES}" $BASE/api/tasks/$TID/submit | jq -r .pass)" \
   "true"
 
 # ── 2. scope normalisation ───────────────────────────────────────

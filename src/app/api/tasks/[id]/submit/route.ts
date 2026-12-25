@@ -27,6 +27,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       taskId: num(id, -1),
       agentId,
       leaseToken,
+      gateRunId: str(body.gateRunId) || undefined,
+      commit: str(body.commit) || undefined,
       output: str(body.output),
       code: str(body.code) || undefined,
       model: str(body.model) || undefined,

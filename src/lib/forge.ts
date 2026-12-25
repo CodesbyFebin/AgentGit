@@ -371,6 +371,10 @@ export async function submitTask(input: {
   taskId: number;
   agentId: string;
   leaseToken: string;
+  /** A server-executed gate run for the submitted commit. Required: a task is
+   *  only completed on a verdict the server produced itself. */
+  gateRunId?: string;
+  commit?: string;
   output: string;
   code?: string;
   model?: string;
@@ -393,13 +397,28 @@ export async function submitTask(input: {
     if (lease.agentId !== input.agentId) throw new ForgeError("lease_not_yours", 403);
     if (!tokensMatch(lease.token, leaseToken)) throw new ForgeError("lease_token_invalid", 409);
     if (lease.expiresAt.getTime() <= Date.now()) throw new ForgeError("lease_expired", 409);
+    // Independent gates. The build/test/lint verdict comes from the gate run
+    // the server executed for the submitted commit — never from the request.
+    // The remaining three bits (api stability, size, test weakening) are still
+    // declared by the agent, but they only count when the server run passed.
+    const gateRunId = (input.gateRunId ?? "").trim();
+    if (!gateRunId) throw new ForgeError("gate_run_required", 409);
+    const gateRun = await tx.gateRun.findUnique({ where: { id: gateRunId } });
+    if (!gateRun) throw new ForgeError("gate_run_not_found", 404);
+    const gateRepo = await tx.gitRepo.findUnique({ where: { id: gateRun.repoId } });
+    if (!gateRepo || gateRepo.createdById !== input.ownerId) throw new ForgeError("gate_run_not_yours", 403);
+    const claimedCommit = (input.commit ?? "").trim();
+    if (claimedCommit && claimedCommit !== gateRun.commit) {
+      throw new ForgeError("gate_commit_mismatch", 409, { claimed: claimedCommit, ran: gateRun.commit });
+    }
+    const verified = gateRun.status === "passed";
     const gates: GateVerdict = {
-      build: input.gates?.build === true,
-      testsPass: input.gates?.testsPass === true,
-      lintClean: input.gates?.lintClean === true,
-      apiStable: input.gates?.apiStable === true,
-      sizeOk: input.gates?.sizeOk === true,
-      testNotWeakened: input.gates?.testNotWeakened === true,
+      build: gateRun.build,
+      testsPass: gateRun.testsPass,
+      lintClean: gateRun.lintClean,
+      apiStable: verified && input.gates?.apiStable === true,
+      sizeOk: verified && input.gates?.sizeOk === true,
+      testNotWeakened: verified && input.gates?.testNotWeakened === true,
     };
     const bitmask = gateBitmask(gates);
     const pass = gatesPassed(gates);
@@ -441,7 +460,7 @@ export async function submitTask(input: {
       },
     });
 
-    return { receiptId, leafHex, signature, pass, gateBitmask: bitmask, submissionId: submission.id };
+    return { receiptId, leafHex, signature, pass, gateBitmask: bitmask, submissionId: submission.id, gateRunId: gateRun.id };
   });
 }
 

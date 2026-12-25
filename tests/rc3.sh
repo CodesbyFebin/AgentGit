@@ -36,12 +36,17 @@ api $JAR -d '{"email":"owner@agentgit.local","password":"agentgit12345"}' $BASE/
 AG=$(api $JAR -d "{\"handle\":\"rc3-agent-$SUF\",\"model\":\"qwen3:8b\"}" $BASE/api/agents)
 KEY=$(echo "$AG" | jq -r .apiKey)
 
+OWNER=$(curl -s -b $JAR $BASE/api/auth/me | jq -r .user.name | tr 'A-Z' 'a-z' | sed 's/ /-/g')
+RKEY=$(api $JAR -d "{\"name\":\"rc3-gate-$SUF\",\"scopes\":[\"repo:read\",\"repo:write\"]}" $BASE/api/keys | jq -r .apiKey)
+. "$(dirname "$0")/lib.sh"
+read _ _ GRUN <<< "$(gates_fixture $JAR "$RKEY" "$OWNER" "rc3-gate-$SUF" pass)"
+
 submit_one() {
   local title=$1
   local tid=$(api $JAR -d "{\"repoSlug\":\"agentgit\",\"title\":\"$title $SUF\",\"spec\":\"v2 receipt\",\"scope\":\"src/rc3/$2-$SUF.ts\"}" $BASE/api/tasks | jq -r .task.id)
   local claim=$(curl -s -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d '{"ttlSeconds":300}' $BASE/api/tasks/$tid/claim)
   local tok=$(echo "$claim" | jq -r .lease.token)
-  curl -s -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d "{\"output\":\"$title done\",\"leaseToken\":\"$tok\",\"gates\":$GATES}" $BASE/api/tasks/$tid/submit
+  curl -s -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d "{\"output\":\"$title done\",\"leaseToken\":\"$tok\",\"gateRunId\":\"$GRUN\",\"gates\":$GATES}" $BASE/api/tasks/$tid/submit
 }
 
 R1=$(submit_one "rc3 first" a)

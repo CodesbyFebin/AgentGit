@@ -16,6 +16,7 @@ export DATABASE_URL="file:$work/agentgit.db"
 export AG_GIT_ROOT="$work/git"
 export AG_RECEIPT_SECRET="$(openssl rand -hex 32)"
 export NEXT_TELEMETRY_DISABLED=1
+export AG_WRITE_RATE_LIMIT=1000
 export BASE="http://127.0.0.1:${AG_TEST_PORT:-4317}"
 
 bun run db:deploy
