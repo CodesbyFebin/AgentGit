@@ -57,16 +57,49 @@ export async function runRpc(
   return res.stdout;
 }
 
+const MIB = 1024 * 1024;
+
+function envLimit(name: string, fallback: number): number {
+  const raw = Number(process.env[name]);
+  return Number.isFinite(raw) && raw >= MIB ? Math.floor(raw) : fallback;
+}
+
+/** Compressed request bodies are capped before they are even decompressed. */
+export const MAX_REQUEST_BYTES = envLimit("AG_GIT_MAX_BODY_BYTES", 64 * MIB);
+/** A gzip bomb must not be able to expand without bound: this is the ceiling. */
+export const MAX_DECOMPRESSED_BYTES = envLimit("AG_GIT_MAX_DECOMPRESSED_BYTES", 256 * MIB);
+
+export class PayloadTooLargeError extends Error {
+  readonly code = "payload_too_large";
+  readonly status = 413;
+  constructor(readonly limit: number) {
+    super(`request body exceeds ${limit} bytes`);
+    this.name = "PayloadTooLargeError";
+  }
+}
+
 /** git sends gzip-compressed request bodies when the payload is large. */
 export function decodeBody(raw: Buffer, encoding: string | null): Buffer {
+  if (raw.length > MAX_REQUEST_BYTES) throw new PayloadTooLargeError(MAX_REQUEST_BYTES);
   if (encoding && /gzip/i.test(encoding)) {
     try {
-      return gunzipSync(raw);
-    } catch {
+      return gunzipSync(raw, { maxOutputLength: MAX_DECOMPRESSED_BYTES });
+    } catch (error) {
+      if ((error as { code?: string })?.code === "ERR_BUFFER_TOO_LARGE") {
+        throw new PayloadTooLargeError(MAX_DECOMPRESSED_BYTES);
+      }
       return raw;
     }
   }
   return raw;
+}
+
+/** 413 when a body was refused for size; null otherwise. */
+export function tooLargeResponse(error: unknown): Response | null {
+  if (error instanceof PayloadTooLargeError) {
+    return new Response("request body too large\n", { status: 413 });
+  }
+  return null;
 }
 
 export function serviceHeaders(service: Service, kind: "advertisement" | "result"): HeadersInit {

@@ -21,10 +21,12 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
     const source = SOURCES.includes(str(body.source) as EvidenceSource)
       ? (str(body.source) as EvidenceSource)
       : "code";
+    const leaseToken = str(body.leaseToken) || req.headers.get("x-lease-token") || "";
     const result = await submitTask({
       ownerId,
       taskId: num(id, -1),
       agentId,
+      leaseToken,
       output: str(body.output),
       code: str(body.code) || undefined,
       model: str(body.model) || undefined,

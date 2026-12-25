@@ -6,7 +6,7 @@
  * agentgit.receipt.v1 bound to the new commit.
  */
 import { assertName, listRefs, repoPath } from "@/lib/git/store";
-import { decodeBody, runRpc, serviceHeaders } from "@/lib/git/protocol";
+import { decodeBody, runRpc, serviceHeaders, tooLargeResponse } from "@/lib/git/protocol";
 import { accessFor, challenge, gitPrincipal } from "@/lib/git/auth";
 import { getGitRepo, syncMeta } from "@/lib/git/repos";
 import { recordPushReceipts } from "@/lib/git/receipts";
@@ -53,7 +53,14 @@ export async function POST(
     });
   }
 
-  const body = decodeBody(Buffer.from(await req.arrayBuffer()), req.headers.get("content-encoding"));
+  let body: Buffer;
+  try {
+    body = decodeBody(Buffer.from(await req.arrayBuffer()), req.headers.get("content-encoding"));
+  } catch (e) {
+    const tooLarge = tooLargeResponse(e);
+    if (tooLarge) return tooLarge;
+    throw e;
+  }
   const before = await refMap(row.owner, row.name);
 
   let out: Buffer;

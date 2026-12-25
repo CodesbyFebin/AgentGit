@@ -29,10 +29,12 @@ task_id=$(json "$a" -d '{"title":"Tenant A task","spec":"Private sample work"}' 
 [[ $(status -H "authorization: Bearer $key" -X POST "$base/api/keys") == 403 ]]
 [[ $(status -H "authorization: Bearer $key" "$base/api/git/repos") == 403 ]]
 
-lease_id=$(curl -fsS -H "authorization: Bearer $key" -X POST "$base/api/tasks/$task_id/claim" | jq -er '.lease.id')
+claim=$(curl -fsS -H "authorization: Bearer $key" -X POST "$base/api/tasks/$task_id/claim")
+lease_id=$(jq -er '.lease.id' <<< "$claim")
+lease_token=$(jq -er '.lease.token' <<< "$claim")
 [[ $(status -b "$b" -X DELETE "$base/api/leases/$lease_id") == 404 ]]
 [[ $(status -H "authorization: Bearer $key" -H 'content-type: application/json' -d '{"output":"explicit verdicts required"}' "$base/api/tasks/$task_id/submit") == 400 ]]
-receipt=$(curl -fsS -H "authorization: Bearer $key" -H 'content-type: application/json'   -d '{"code":"private sample code","output":"private sample output","gates":{"build":true,"testsPass":false,"lintClean":true,"apiStable":true,"sizeOk":true,"testNotWeakened":true}}'   "$base/api/tasks/$task_id/submit")
+receipt=$(curl -fsS -H "authorization: Bearer $key" -H 'content-type: application/json'   -d "{\"code\":\"private sample code\",\"output\":\"private sample output\",\"leaseToken\":\"$lease_token\",\"gates\":{\"build\":true,\"testsPass\":false,\"lintClean\":true,\"apiStable\":true,\"sizeOk\":true,\"testNotWeakened\":true}}"   "$base/api/tasks/$task_id/submit")
 jq -e '.pass == false' <<< "$receipt" > /dev/null
 id=$(jq -er '.receiptId' <<< "$receipt")
 leaf=$(jq -er '.leafHex' <<< "$receipt")

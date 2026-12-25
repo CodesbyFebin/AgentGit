@@ -38,7 +38,7 @@ async function main() {
     data: {
       email: OWNER_EMAIL,
       name: "Forge Owner",
-      passwordHash: hashPassword(OWNER_PASSWORD),
+      passwordHash: await hashPassword(OWNER_PASSWORD),
       role: "owner",
     },
   });
@@ -144,22 +144,24 @@ async function main() {
 
   // Worked example: one agent claims + submits two tasks → two new receipts.
   const [first, secondTask, third] = created;
-  await claimTask({ ownerId: owner.id, taskId: first.id, agentId: agents[0].id, ttlSeconds: 900 });
+  const firstClaim = await claimTask({ ownerId: owner.id, taskId: first.id, agentId: agents[0].id, ttlSeconds: 900 });
   const r1 = await submitTask({
     ownerId: owner.id,
     taskId: first.id,
     agentId: agents[0].id,
+    leaseToken: firstClaim.lease.token,
     output:
       "moved requireSession() into src/auth/session.ts; api/tasks/* now import it. build ok, 42 tests pass, lint clean.",
     gates: passAllGates(),
     model: "qwen3:8b",
   });
 
-  await claimTask({ ownerId: owner.id, taskId: secondTask.id, agentId: agents[1].id, ttlSeconds: 900 });
+  const secondClaim = await claimTask({ ownerId: owner.id, taskId: secondTask.id, agentId: agents[1].id, ttlSeconds: 900 });
   const r2 = await submitTask({
     ownerId: owner.id,
     taskId: secondTask.id,
     agentId: agents[1].id,
+    leaseToken: secondClaim.lease.token,
     output: "snapshot archived: 412 KB html → 38 KB text, tree hash anchored as a web receipt.",
     gates: passAllGates(),
     model: "qwen3:32b",
@@ -171,7 +173,7 @@ async function main() {
 
   // ── RBAC + a worked pull request ───────────────────────────────
   const maintainer = await db.user.create({
-    data: { email: "maintainer@agentgit.local", name: "Mira Maintainer", passwordHash: hashPassword("agentgit12345"), role: "member" },
+    data: { email: "maintainer@agentgit.local", name: "Mira Maintainer", passwordHash: await hashPassword("agentgit12345"), role: "member" },
   });
   await setMemberRole(gitRepo.id, maintainer.id, "maintainer");
 

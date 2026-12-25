@@ -38,6 +38,7 @@ chk "task queued"         "$(echo "$TASK" | jq -r .ok)" true
 CLAIM=$(curl -s -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d '{"ttlSeconds":300}' $BASE/api/tasks/$TID/claim)
 chk "claim lease"         "$(echo "$CLAIM" | jq -r .task.status)" claimed
 LID=$(echo "$CLAIM" | jq -r .lease.id)
+LTOK=$(echo "$CLAIM" | jq -r .lease.token)
 chk "lease ttl"           "$(echo "$CLAIM" | jq -r .lease.ttlSeconds)" 300
 
 OV=$(curl -s -b $JAR -H 'content-type: application/json' -d '{"repoSlug":"agentgit","title":"smoke: overlapping scope","spec":"touches the same file","scope":"src/lib/auth.ts"}' $BASE/api/tasks)
@@ -46,12 +47,12 @@ chk "conflict on overlap" "$(curl -s -H "authorization: Bearer $KEY" -H 'content
 
 chk "renew lease"         "$(curl -s -X PATCH -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d '{"ttlSeconds":600}' $BASE/api/leases/$LID | jq -r .lease.renewals)" 1
 
-SUB=$(curl -s -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d '{"output":"rotated AG_RECEIPT_SECRET, re-signed the chain head, 41 tests pass","gates":{"build":true,"testsPass":true,"lintClean":true,"apiStable":true,"sizeOk":true,"testNotWeakened":true}}' $BASE/api/tasks/$TID/submit)
+SUB=$(curl -s -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d "{\"output\":\"rotated AG_RECEIPT_SECRET, re-signed the chain head, 41 tests pass\",\"leaseToken\":\"$LTOK\",\"gates\":{\"build\":true,\"testsPass\":true,\"lintClean\":true,\"apiStable\":true,\"sizeOk\":true,\"testNotWeakened\":true}}" $BASE/api/tasks/$TID/submit)
 LEAF=$(echo "$SUB" | jq -r .leafHex)
 chk "submit → receipt"    "$(echo "$SUB" | jq -r .pass)" true
 chk "leaf shape"          "$(echo "$LEAF" | grep -cE '^[0-9a-f]{16}$')" 1
 chk "task done"           "$(curl -s -b $JAR $BASE/api/tasks/$TID | jq -r .task.status)" done
-chk "submit after close"  "$(curl -s -o /dev/null -w '%{http_code}' -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d '{"output":"again","gates":{"build":true,"testsPass":true,"lintClean":true,"apiStable":true,"sizeOk":true,"testNotWeakened":true}}' $BASE/api/tasks/$TID/submit)" 409
+chk "submit after close"  "$(curl -s -o /dev/null -w '%{http_code}' -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d "{\"output\":\"again\",\"leaseToken\":\"$LTOK\",\"gates\":{\"build\":true,\"testsPass\":true,\"lintClean\":true,\"apiStable\":true,\"sizeOk\":true,\"testNotWeakened\":true}}" $BASE/api/tasks/$TID/submit)" 409
 
 CH=$(curl -s -b $JAR $BASE/api/receipts)
 chk "chain consistent"    "$(echo "$CH" | jq -r .consistent)" true

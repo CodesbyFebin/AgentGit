@@ -313,6 +313,7 @@ model PullRequestReview {
   pullId     Int
   reviewerId String
   state      String // approved | changes_requested | commented
+  headSha    String   @default("") // the source commit this review was given on
   body       String?
   createdAt  DateTime @default(now())
 

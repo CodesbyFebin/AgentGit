@@ -17,7 +17,7 @@ export async function POST(req: Request) {
     if (password.length < 8) return fail("weak_password", 400, { minLength: 8 });
     const exists = await db.user.findUnique({ where: { email } });
     if (exists) return fail("email_taken", 409);
-    const passwordHash = hashPassword(password);
+    const passwordHash = await hashPassword(password);
     const user = await db.$transaction(async (tx) => {
       const count = await tx.user.count();
       return tx.user.create({

@@ -16,6 +16,42 @@ import { GitError, aheadBehind, branchExists, commitTree, diffFiles, diffPatch, 
 export type MergeStrategy = "merge" | "squash" | "fast-forward";
 export const MERGE_STRATEGIES: MergeStrategy[] = ["merge", "squash", "fast-forward"];
 
+type ReviewRow = { reviewerId: string; state: string; headSha?: string | null; createdAt: Date };
+
+/** The most recent review from each reviewer (a later review replaces an earlier one). */
+function latestByReviewer(reviews: ReviewRow[]): Map<string, ReviewRow> {
+  const latest = new Map<string, ReviewRow>();
+  for (const review of reviews) {
+    const current = latest.get(review.reviewerId);
+    if (!current || review.createdAt.getTime() >= current.createdAt.getTime()) {
+      latest.set(review.reviewerId, review);
+    }
+  }
+  return latest;
+}
+
+/**
+ * Approvals for one source head. Each reviewer counts once, and an approval
+ * only counts for the commit it was given on: a review recorded before the
+ * source branch moved no longer satisfies the policy. Reviews written before
+ * head binding existed (empty headSha) are treated as bound to the head the
+ * pull request was opened at.
+ */
+export function approvalSummary(reviews: ReviewRow[], head: string, prHeadSha: string) {
+  let approvals = 0;
+  let changesRequested = false;
+  for (const review of latestByReviewer(reviews).values()) {
+    if (review.state === "changes_requested") {
+      changesRequested = true;
+      continue;
+    }
+    if (review.state !== "approved") continue;
+    const boundTo = review.headSha || prHeadSha;
+    if (boundTo === head) approvals += 1;
+  }
+  return { approvals, changesRequested };
+}
+
 type RepoRow = {
   id: string;
   owner: string;
@@ -76,6 +112,7 @@ export async function createPullRequest(opts: {
 }
 
 export async function listPullRequests(repoId: string, status?: string) {
+  await reconcilePullRequests(repoId);
   return db.pullRequest.findMany({
     where: { repoId, ...(status && status !== "all" ? { status } : {}) },
     orderBy: [{ status: "asc" }, { number: "desc" }],
@@ -84,6 +121,7 @@ export async function listPullRequests(repoId: string, status?: string) {
 }
 
 export async function pullDetail(repo: RepoRow, number: number) {
+  await reconcilePullRequests(repo.id);
   const pr = await db.pullRequest.findUnique({
     where: { repoId_number: { repoId: repo.id, number } },
     include: { reviews: { orderBy: { createdAt: "asc" } } },
@@ -95,8 +133,8 @@ export async function pullDetail(repo: RepoRow, number: number) {
   const counts = base && head ? await aheadBehind(repo.owner, repo.name, base, head) : { ahead: 0, behind: 0 };
   const files = base && head ? await diffFiles(repo.owner, repo.name, base, head) : [];
   const patch = base && head ? await diffPatch(repo.owner, repo.name, base, head) : "";
-  const approvals = pr.reviews.filter((r) => r.state === "approved").length;
-  const changesRequested = pr.reviews.some((r) => r.state === "changes_requested");
+  const { approvals, changesRequested } = approvalSummary(pr.reviews, head ?? pr.headSha, pr.headSha);
+  const headMoved = !!head && head !== pr.headSha;
 
   return {
     pr,
@@ -105,11 +143,13 @@ export async function pullDetail(repo: RepoRow, number: number) {
     changesRequested,
     branchHeads: { base, head },
     baseMoved: !!base && base !== pr.baseSha,
+    headMoved,
     canMerge:
       pr.status === "open" &&
       !!base &&
       !!head &&
       base === pr.baseSha &&
+      !headMoved &&
       approvals >= (isProtected(repo, pr.targetBranch) ? repo.requiredApprovals : 0) &&
       !changesRequested,
   };
@@ -129,11 +169,20 @@ export async function addReview(opts: {
   if (pr.status !== "open") throw new GitError("pull_request_closed", 409);
   if (pr.authorId === opts.reviewerId) throw new GitError("cannot_review_own_pull_request", 403);
 
+  // A review is given on one exact commit. New commits on the source branch
+  // move the pull request's head, and earlier approvals stop counting for it.
+  const head = await headCommit(opts.repo.owner, opts.repo.name, `refs/heads/${pr.sourceBranch}`);
+  if (!head) throw new GitError("source_branch_not_found", 404);
+  if (head !== pr.headSha) {
+    await db.pullRequest.update({ where: { id: pr.id }, data: { headSha: head } });
+  }
+
   const review = await db.pullRequestReview.create({
     data: {
       pullId: pr.id,
       reviewerId: opts.reviewerId,
       state: opts.state,
+      headSha: head,
       body: opts.body?.slice(0, 4000) ?? null,
     },
   });
@@ -142,7 +191,7 @@ export async function addReview(opts: {
     actorId: opts.reviewerId,
     action: `pull_request.${opts.state}`,
     target: `${opts.repo.owner}/${opts.repo.name}#${opts.number}`,
-    meta: { review: review.id },
+    meta: { review: review.id, headSha: head },
   });
   return review;
 }
@@ -174,8 +223,10 @@ export async function mergePullRequest(opts: {
   if (!head) throw new GitError("source_branch_not_found", 404);
 
   const protectedBranch = isProtected(repo, pr.targetBranch);
-  const approvals = pr.reviews.filter((r) => r.state === "approved").length;
-  const changesRequested = pr.reviews.some((r) => r.state === "changes_requested");
+  if (head !== pr.headSha) {
+    throw new GitError("source_branch_moved", 409, { expected: pr.headSha, actual: head });
+  }
+  const { approvals, changesRequested } = approvalSummary(pr.reviews, head, pr.headSha);
   if (protectedBranch && approvals < repo.requiredApprovals) {
     throw new GitError("approvals_required", 409, {
       required: repo.requiredApprovals,
@@ -221,29 +272,33 @@ export async function mergePullRequest(opts: {
     parents = [base, head];
   }
 
-  const before = new Map((await listRefs(repo.owner, repo.name)).map((r) => [r.ref, r.sha] as [string, string]));
-  await updateRef(repo.owner, repo.name, target, mergeSha, base);
-  const after = new Map((await listRefs(repo.owner, repo.name)).map((r) => [r.ref, r.sha] as [string, string]));
-
-  await recordPushReceipts({
-    repoId: repo.id,
-    owner: repo.owner,
-    name: repo.name,
-    before,
-    after,
-  });
-
-  const updated = await db.pullRequest.update({
+  // Two-phase merge. The intent is written first, so a crash after the ref
+  // moves is recoverable: reconcilePullRequests() finds `merging` rows and
+  // either finishes the evidence or puts the pull request back to `open`.
+  const intent = await db.pullRequest.update({
     where: { id: pr.id },
     data: {
-      status: "merged",
-      mergedAt: new Date(),
+      status: "merging",
       mergedById: opts.actorId,
       mergeSha,
       mergeStrategy: opts.strategy,
       baseSha: base,
     },
   });
+
+  try {
+    await updateRef(repo.owner, repo.name, target, mergeSha, base);
+  } catch (error) {
+    await db.pullRequest
+      .update({
+        where: { id: pr.id },
+        data: { status: "open", mergedById: null, mergeSha: null, mergeStrategy: null },
+      })
+      .catch(() => {});
+    throw error;
+  }
+
+  const updated = await finalizeMerge(repo, intent);
 
   await record({
     actorType: "user",
@@ -256,7 +311,58 @@ export async function mergePullRequest(opts: {
   return { pr: updated, mergeSha, strategy: opts.strategy };
 }
 
+/**
+ * Finish a merge whose ref already moved: write the push receipts (once) and
+ * mark the pull request merged. Safe to call more than once.
+ */
+async function finalizeMerge(
+  repo: RepoRow,
+  pr: { id: number; number: number; targetBranch: string; baseSha: string; mergeSha: string | null }
+) {
+  const targetRef = `refs/heads/${pr.targetBranch}`;
+  if (pr.mergeSha) {
+    const already = await db.gitReceipt.findFirst({
+      where: { repoId: repo.id, ref: targetRef, newCommit: pr.mergeSha },
+    });
+    if (!already) {
+      const after = new Map((await listRefs(repo.owner, repo.name)).map((r) => [r.ref, r.sha] as [string, string]));
+      const before = new Map(after);
+      before.set(targetRef, pr.baseSha);
+      await recordPushReceipts({ repoId: repo.id, owner: repo.owner, name: repo.name, before, after });
+    }
+  }
+  return db.pullRequest.update({
+    where: { id: pr.id },
+    data: { status: "merged", mergedAt: new Date() },
+  });
+}
+
+/**
+ * Recover pull requests left in `merging` by a crash. If the target ref already
+ * points at the merge commit the merge is finished; if it does not, the pull
+ * request returns to `open` so it can be merged again.
+ */
+export async function reconcilePullRequests(repoId: string) {
+  const pending = await db.pullRequest.findMany({ where: { repoId, status: "merging" } });
+  if (!pending.length) return 0;
+  const repo = await db.gitRepo.findUnique({ where: { id: repoId } });
+  if (!repo) return 0;
+  for (const pr of pending) {
+    const target = await headCommit(repo.owner, repo.name, `refs/heads/${pr.targetBranch}`);
+    if (pr.mergeSha && target === pr.mergeSha) {
+      await finalizeMerge(repo, pr);
+    } else {
+      await db.pullRequest.update({
+        where: { id: pr.id },
+        data: { status: "open", mergedById: null, mergeSha: null, mergeStrategy: null },
+      });
+    }
+  }
+  return pending.length;
+}
+
 export async function closePullRequest(repo: RepoRow, number: number, actorId: string) {
+  await reconcilePullRequests(repo.id);
   const pr = await db.pullRequest.findUnique({
     where: { repoId_number: { repoId: repo.id, number } },
   });

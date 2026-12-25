@@ -1,6 +1,6 @@
 /** POST /<owner>/<repo>.git/git-upload-pack — clone / fetch (negotiation RPC). */
 import { assertName, repoPath } from "@/lib/git/store";
-import { decodeBody, runRpc, serviceHeaders } from "@/lib/git/protocol";
+import { decodeBody, runRpc, serviceHeaders, tooLargeResponse } from "@/lib/git/protocol";
 import { accessFor, challenge, gitPrincipal } from "@/lib/git/auth";
 import { getGitRepo } from "@/lib/git/repos";
 
@@ -30,7 +30,14 @@ export async function POST(
     return new Response("authentication required\n", { status: 401, headers: challenge() });
   }
 
-  const body = decodeBody(Buffer.from(await req.arrayBuffer()), req.headers.get("content-encoding"));
+  let body: Buffer;
+  try {
+    body = decodeBody(Buffer.from(await req.arrayBuffer()), req.headers.get("content-encoding"));
+  } catch (e) {
+    const tooLarge = tooLargeResponse(e);
+    if (tooLarge) return tooLarge;
+    throw e;
+  }
   try {
     const out = await runRpc(repoPath(row.owner, row.name), "git-upload-pack", body);
     return new Response(new Uint8Array(out), { headers: serviceHeaders("git-upload-pack", "result") });
