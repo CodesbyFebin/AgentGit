@@ -42,6 +42,16 @@ const COMMAND_KEYS: (keyof GateCommands)[] = ["build", "tests", "lint"];
  */
 const ISOLATION = (process.env.AG_GATE_ISOLATION ?? "unshare").toLowerCase();
 const ISOLATED = ISOLATION !== "none" || process.env.NODE_ENV === "production";
+/** Processes (threads count) and largest file a gate command may create. */
+const PROCESS_LIMIT = (() => {
+  const raw = Number(process.env.AG_GATE_PROCESS_LIMIT);
+  return Number.isFinite(raw) && raw >= 8 ? Math.min(raw, 4096) : 128;
+})();
+const FILE_KB_LIMIT = (() => {
+  const raw = Number(process.env.AG_GATE_FILE_MB);
+  return Number.isFinite(raw) && raw >= 1 ? Math.min(raw, 1024) * 1024 : 64 * 1024;
+})();
+
 const MEMORY_MB = (() => {
   const raw = Number(process.env.AG_GATE_MEMORY_MB);
   return Number.isFinite(raw) && raw >= 64 ? Math.min(raw, 16384) : 2048;
@@ -62,6 +72,8 @@ done
 cd /mnt/work
 ulimit -v "$AG_GATE_MEM_KB"
 ulimit -t "$AG_GATE_CPU"
+ulimit -u "$AG_GATE_PROCS"
+ulimit -f "$AG_GATE_FILE_KB"
 exec /bin/bash -c "$AG_GATE_COMMAND"
 `;
 
@@ -88,7 +100,14 @@ function isolationLevel(): Promise<IsolationLevel> {
         });
       if (await run(
         ["--user", "--map-root-user", "--net", "--pid", "--fork", "--mount", "--mount-proc", "/bin/bash", "-c", SANDBOX_SCRIPT],
-        { AG_GATE_WORKDIR: os.tmpdir(), AG_GATE_MEM_KB: String(MEMORY_MB * 1024), AG_GATE_CPU: "5", AG_GATE_COMMAND: "true" }
+        {
+          AG_GATE_WORKDIR: os.tmpdir(),
+          AG_GATE_MEM_KB: String(MEMORY_MB * 1024),
+          AG_GATE_CPU: "5",
+          AG_GATE_PROCS: String(PROCESS_LIMIT),
+          AG_GATE_FILE_KB: String(FILE_KB_LIMIT),
+          AG_GATE_COMMAND: "true",
+        }
       )) return "fs";
       if (await run(["--user", "--map-root-user", "--net", "--pid", "--fork", "/bin/bash", "-c", "true"], {})) return "net";
       return "none";
@@ -163,13 +182,15 @@ async function runCommand(dir: string, command: string, timeoutMs: number, level
     AG_GATE_COMMAND: command,
     AG_GATE_MEM_KB: String(MEMORY_MB * 1024),
     AG_GATE_CPU: String(Math.ceil(timeoutMs / 1000)),
+    AG_GATE_PROCS: String(PROCESS_LIMIT),
+    AG_GATE_FILE_KB: String(FILE_KB_LIMIT),
   };
   const direct: [string, string[]] = ["/bin/bash", ["-c", `set -eu; ulimit -v "$AG_GATE_MEM_KB"; ulimit -t "$AG_GATE_CPU"; cd "$AG_GATE_WORKDIR"; exec /bin/bash -c "$AG_GATE_COMMAND"`]];
   const argv: [string, string[]] =
     level === "fs"
       ? ["unshare", ["--user", "--map-root-user", "--net", "--pid", "--fork", "--mount", "--mount-proc", "/bin/bash", "-c", SANDBOX_SCRIPT]]
       : level === "net"
-        ? ["unshare", ["--user", "--map-root-user", "--net", "--pid", "--fork", "/bin/bash", "-c", `set -eu; ulimit -v "$AG_GATE_MEM_KB"; ulimit -t "$AG_GATE_CPU"; cd "$AG_GATE_WORKDIR"; exec /bin/bash -c "$AG_GATE_COMMAND"`]]
+        ? ["unshare", ["--user", "--map-root-user", "--net", "--pid", "--fork", "/bin/bash", "-c", `set -eu; ulimit -v "$AG_GATE_MEM_KB"; ulimit -t "$AG_GATE_CPU"; ulimit -u "$AG_GATE_PROCS"; ulimit -f "$AG_GATE_FILE_KB"; cd "$AG_GATE_WORKDIR"; exec /bin/bash -c "$AG_GATE_COMMAND"`]]
         : direct;
   return new Promise((resolve) => {
     const started = Date.now();
@@ -240,6 +261,11 @@ export async function runCommitGates(opts: {
   const level = ISOLATED ? await isolationLevel() : "none";
   if (ISOLATED && level === "none") {
     throw new GitError("gate_isolation_unavailable", 503, "the kernel cannot create the gate sandbox: refusing to run gates on the host");
+  }
+  // Production requires the filesystem sandbox. A network-only namespace is
+  // not enough there: the checkout would still see the host filesystem.
+  if (level === "net" && process.env.NODE_ENV === "production") {
+    throw new GitError("gate_filesystem_isolation_required", 503, "production requires the filesystem sandbox; refusing to run gates with network-only isolation");
   }
   const dir = await mkdtemp(path.join(os.tmpdir(), "agentgit-gates-"));
   try {

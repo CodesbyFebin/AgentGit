@@ -130,6 +130,20 @@ if [ "$LEVEL" = "fs" ]; then
   fi
   api $JAR -X PATCH -d '{"gateCommands":{"build":"test -d /mnt/work && node -p 1","tests":"node -p 1","lint":"true"}}' $BASE/api/git/repos/$OWNER/$GREPO > /dev/null
   chk "checkout is mounted inside the sandbox" "$(api $W/maint.txt -X POST $BADURL/gates | jq -r .verdict.status)" "passed"
+
+  # adversarial: a symlink out of the checkout still lands in the masked host
+  api $JAR -X PATCH -d '{"gateCommands":{"build":"node -p 1","tests":"ln -sf /tmp link && test -e link/agentgit.db","lint":"true"}}' $BASE/api/git/repos/$OWNER/$GREPO > /dev/null
+  chk "symlink cannot reach the host filesystem" "$(api $W/maint.txt -X POST $BADURL/gates | jq -r .verdict.testsPass)" false
+
+  # adversarial: the system directories are read-only
+  api $JAR -X PATCH -d '{"gateCommands":{"build":"touch /etc/agentgit-probe","tests":"node -p 1","lint":"true"}}' $BASE/api/git/repos/$OWNER/$GREPO > /dev/null
+  chk "system directories are read-only" "$(api $W/maint.txt -X POST $BADURL/gates | jq -r .verdict.build)" false
+
+  # adversarial: process and file-size limits are in force
+  api $JAR -X PATCH -d '{"gateCommands":{"build":"test $(ulimit -u) -le 128 && test $(ulimit -f) -le 65536 && node -p 1","tests":"head -c 100000000 /dev/zero > big && node -p 1","lint":"true"}}' $BASE/api/git/repos/$OWNER/$GREPO > /dev/null
+  LIMITS=$(api $W/maint.txt -X POST $BADURL/gates)
+  chk "process and file limits are set" "$(echo "$LIMITS" | jq -r .verdict.build)" true
+  chk "oversized file write is refused" "$(echo "$LIMITS" | jq -r .verdict.testsPass)" false
 fi
 api $JAR -X PATCH -d "{\"gateCommands\":$FAILING}" $BASE/api/git/repos/$OWNER/$GREPO > /dev/null
 BRUN=$(api $W/maint.txt -X POST $BADURL/gates)
