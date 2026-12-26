@@ -90,6 +90,9 @@ let levelProbe: Promise<IsolationLevel> | null = null;
  *   none — neither; the gates refuse to run
  */
 function isolationLevel(): Promise<IsolationLevel> {
+  // a test-harness switch that can only fail closed: it makes the sandbox
+  // unavailable, it never enables execution on the host
+  if (ISOLATION === "unavailable") return Promise.resolve("none");
   if (!levelProbe) {
     levelProbe = (async () => {
       const run = (args: string[], env: Record<string, string>) =>
