@@ -12,10 +12,11 @@ import { cookies } from "next/headers";
 import {
   createHash,
   randomBytes,
-  scryptSync,
+  scrypt,
   timingSafeEqual,
   createHmac,
 } from "node:crypto";
+import { promisify } from "node:util";
 import { db } from "@/lib/db";
 
 export const SESSION_COOKIE = "ag_session";
@@ -41,23 +42,38 @@ const SCRYPT_N = 16384;
 const SCRYPT_R = 8;
 const SCRYPT_P = 1;
 
-export function hashPassword(password: string): string {
+// scrypt runs on the libuv thread pool so a login cannot block other requests.
+const scryptAsync = promisify(scrypt) as (
+  password: string | Buffer,
+  salt: string | Buffer,
+  keylen: number,
+  options: { N: number; r: number; p: number }
+) => Promise<Buffer>;
+
+/** Bounds for parameters read back from storage: a tampered hash cannot ask
+ *  for unbounded work (N up to 2^20, r up to 32, p up to 16). */
+const SCRYPT_LIMITS = { minN: 1024, maxN: 1 << 20, maxR: 32, maxP: 16 };
+
+export async function hashPassword(password: string): Promise<string> {
   const salt = randomBytes(16);
-  const key = scryptSync(password, salt, 64, { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P });
+  const key = await scryptAsync(password, salt, 64, { N: SCRYPT_N, r: SCRYPT_R, p: SCRYPT_P });
   return `scrypt$${SCRYPT_N}$${SCRYPT_R}$${SCRYPT_P}$${salt.toString("hex")}$${key.toString("hex")}`;
 }
 
-export function verifyPassword(password: string, stored: string): boolean {
+export async function verifyPassword(password: string, stored: string): Promise<boolean> {
   const parts = stored.split("$");
   if (parts.length !== 6 || parts[0] !== "scrypt") return false;
-  const [, n, r, p, saltHex, hashHex] = parts;
+  const [, nRaw, rRaw, pRaw, saltHex, hashHex] = parts;
+  const N = Number(nRaw);
+  const r = Number(rRaw);
+  const p = Number(pRaw);
+  if (!Number.isInteger(N) || N < SCRYPT_LIMITS.minN || N > SCRYPT_LIMITS.maxN || (N & (N - 1)) !== 0) return false;
+  if (!Number.isInteger(r) || r < 1 || r > SCRYPT_LIMITS.maxR) return false;
+  if (!Number.isInteger(p) || p < 1 || p > SCRYPT_LIMITS.maxP) return false;
   const salt = Buffer.from(saltHex, "hex");
   const expected = Buffer.from(hashHex, "hex");
-  const actual = scryptSync(password, salt, expected.length, {
-    N: Number(n),
-    r: Number(r),
-    p: Number(p),
-  });
+  if (!salt.length || expected.length < 16 || expected.length > 128) return false;
+  const actual = await scryptAsync(password, salt, expected.length, { N, r, p });
   return actual.length === expected.length && timingSafeEqual(actual, expected);
 }
 
@@ -167,6 +183,8 @@ export interface SessionPrincipal {
 
 export type Principal = ApiPrincipal | SessionPrincipal;
 
+const LAST_USED_REFRESH_MS = 60_000;
+
 /** Verify an `agk_…` bearer token. Returns null when invalid/revoked. */
 export async function verifyApiKey(token: string): Promise<ApiPrincipal | null> {
   const m = /^agk_([0-9a-f]{12})_([0-9a-f]{48})$/.exec(token.trim());
@@ -178,7 +196,11 @@ export async function verifyApiKey(token: string): Promise<ApiPrincipal | null> 
   const expected = Buffer.from(key.hash, "hex");
   const actual = Buffer.from(sha256(secret), "hex");
   if (expected.length !== actual.length || !timingSafeEqual(expected, actual)) return null;
-  await db.apiKey.update({ where: { id: key.id }, data: { lastUsedAt: new Date() } });
+  // lastUsedAt is a convenience stamp, not an audit record: writing it on every
+  // authenticated request turns every read into a write. Refresh it at most
+  // once per interval instead.
+  const stale = !key.lastUsedAt || Date.now() - key.lastUsedAt.getTime() > LAST_USED_REFRESH_MS;
+  if (stale) await db.apiKey.update({ where: { id: key.id }, data: { lastUsedAt: new Date() } });
   return {
     kind: "key",
     keyId: key.id,

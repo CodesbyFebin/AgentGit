@@ -14,7 +14,7 @@ export async function POST(req: Request) {
     if (email.length > 254 || password.length > 1024) return fail("invalid_credentials", 401);
     await consumeRateLimit(`login:account:${loginBucket(email)}`, 10);
     const user = await db.user.findUnique({ where: { email } });
-    if (!user || !verifyPassword(password, user.passwordHash)) {
+    if (!user || !(await verifyPassword(password, user.passwordHash))) {
       return fail("invalid_credentials", 401);
     }
     await ensureRepo({ ownerId: user.id, slug: "agentgit", name: "agentgit" });

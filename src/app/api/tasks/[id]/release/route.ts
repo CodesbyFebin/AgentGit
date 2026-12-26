@@ -16,7 +16,8 @@ export async function POST(req: Request, { params }: { params: Promise<{ id: str
       orderBy: { createdAt: "desc" },
     });
     if (!lease) return fail("no_active_lease", 409);
-    return ok(await releaseLease({ ownerId, leaseId: lease.id, agentId }));
+    const leaseToken = str(body.leaseToken) || req.headers.get("x-lease-token") || "";
+    return ok(await releaseLease({ ownerId, leaseId: lease.id, agentId, leaseToken }));
   } catch (e) {
     return handleError(e);
   }

@@ -11,6 +11,8 @@
     "db:deploy": "prisma migrate deploy",
     "typecheck": "tsc --noEmit",
     "pages:build": "bun public-site/build.mjs",
+    "sbom": "node scripts/sbom.mjs",
+    "sbom:validate": "node scripts/validate-sbom.mjs",
     "verify": "bash tests/verify.sh",
     "db:generate": "prisma generate",
     "db:migrate": "prisma migrate dev",

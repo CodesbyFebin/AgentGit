@@ -31,6 +31,12 @@ chk "key auth works"      "$(curl -s -H "authorization: Bearer $KEY" $BASE/api/t
 chk "bad key rejected"    "$(curl -s -o /dev/null -w '%{http_code}' -H 'authorization: Bearer agk_000000000000_000000000000000000000000000000000000000000000000' $BASE/api/tasks)" 401
 chk "no auth rejected"    "$(curl -s -o /dev/null -w '%{http_code}' $BASE/api/tasks)" 401
 
+OWNER=$(curl -s -b $JAR $BASE/api/auth/me | jq -r .user.name | tr 'A-Z' 'a-z' | sed 's/ /-/g')
+RKEY=$(curl -s -b $JAR -H 'content-type: application/json' -d "{\"name\":\"smoke-gate-$SUF\",\"scopes\":[\"repo:read\",\"repo:write\"]}" $BASE/api/keys | jq -r .apiKey)
+. "$(dirname "$0")/lib.sh"
+read GREPO GCOMMIT GRUN <<< "$(gates_fixture $JAR "$RKEY" "$OWNER" "smoke-gate-$SUF" pass)"
+chk "gate run for the submitted commit" "$([ ${#GRUN} -gt 5 ] && echo yes)" yes
+
 TASK=$(curl -s -b $JAR -H 'content-type: application/json' -d '{"repoSlug":"agentgit","title":"smoke: rotate the signing key","spec":"# goal\nrotate AG_RECEIPT_SECRET and re-anchor.\n# gates\nbuild, tests.","scope":"src/lib/auth.ts","priority":1,"reward":10}' $BASE/api/tasks)
 TID=$(echo "$TASK" | jq -r .task.id)
 chk "task queued"         "$(echo "$TASK" | jq -r .ok)" true
@@ -38,20 +44,21 @@ chk "task queued"         "$(echo "$TASK" | jq -r .ok)" true
 CLAIM=$(curl -s -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d '{"ttlSeconds":300}' $BASE/api/tasks/$TID/claim)
 chk "claim lease"         "$(echo "$CLAIM" | jq -r .task.status)" claimed
 LID=$(echo "$CLAIM" | jq -r .lease.id)
+LTOK=$(echo "$CLAIM" | jq -r .lease.token)
 chk "lease ttl"           "$(echo "$CLAIM" | jq -r .lease.ttlSeconds)" 300
 
 OV=$(curl -s -b $JAR -H 'content-type: application/json' -d '{"repoSlug":"agentgit","title":"smoke: overlapping scope","spec":"touches the same file","scope":"src/lib/auth.ts"}' $BASE/api/tasks)
 OVID=$(echo "$OV" | jq -r .task.id)
 chk "conflict on overlap" "$(curl -s -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d '{"ttlSeconds":300}' $BASE/api/tasks/$OVID/claim | jq -r .error)" lease_conflict
 
-chk "renew lease"         "$(curl -s -X PATCH -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d '{"ttlSeconds":600}' $BASE/api/leases/$LID | jq -r .lease.renewals)" 1
+chk "renew lease"         "$(curl -s -X PATCH -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d "{\"ttlSeconds\":600,\"leaseToken\":\"$LTOK\"}" $BASE/api/leases/$LID | jq -r .lease.renewals)" 1
 
-SUB=$(curl -s -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d '{"output":"rotated AG_RECEIPT_SECRET, re-signed the chain head, 41 tests pass","gates":{"build":true,"testsPass":true,"lintClean":true,"apiStable":true,"sizeOk":true,"testNotWeakened":true}}' $BASE/api/tasks/$TID/submit)
+SUB=$(curl -s -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d "{\"output\":\"rotated AG_RECEIPT_SECRET, re-signed the chain head, 41 tests pass\",\"leaseToken\":\"$LTOK\",\"gateRunId\":\"$GRUN\",\"gates\":{\"build\":true,\"testsPass\":true,\"lintClean\":true,\"apiStable\":true,\"sizeOk\":true,\"testNotWeakened\":true}}" $BASE/api/tasks/$TID/submit)
 LEAF=$(echo "$SUB" | jq -r .leafHex)
 chk "submit → receipt"    "$(echo "$SUB" | jq -r .pass)" true
 chk "leaf shape"          "$(echo "$LEAF" | grep -cE '^[0-9a-f]{16}$')" 1
 chk "task done"           "$(curl -s -b $JAR $BASE/api/tasks/$TID | jq -r .task.status)" done
-chk "submit after close"  "$(curl -s -o /dev/null -w '%{http_code}' -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d '{"output":"again","gates":{"build":true,"testsPass":true,"lintClean":true,"apiStable":true,"sizeOk":true,"testNotWeakened":true}}' $BASE/api/tasks/$TID/submit)" 409
+chk "submit after close"  "$(curl -s -o /dev/null -w '%{http_code}' -H "authorization: Bearer $KEY" -H 'content-type: application/json' -d "{\"output\":\"again\",\"leaseToken\":\"$LTOK\",\"gates\":{\"build\":true,\"testsPass\":true,\"lintClean\":true,\"apiStable\":true,\"sizeOk\":true,\"testNotWeakened\":true}}" $BASE/api/tasks/$TID/submit)" 409
 
 CH=$(curl -s -b $JAR $BASE/api/receipts)
 chk "chain consistent"    "$(echo "$CH" | jq -r .consistent)" true

@@ -6,6 +6,7 @@
  * Every mutation that could race (claim, submit, release, GC) runs inside a
  * SQLite transaction, so two agents can never hold overlapping write scopes.
  */
+import { timingSafeEqual } from "node:crypto";
 import { db } from "@/lib/db";
 import { submitReceipt } from "@/lib/server-receipts";
 import { gateBitmask, gatesPassed, type GateVerdict } from "@/lib/gitagentic";
@@ -36,20 +37,58 @@ export function slugify(input: string): string {
     .slice(0, 48);
 }
 
+/**
+ * Canonicalise one scope path: forward slashes, no leading or trailing
+ * separators, no `.` segments, no duplicate separators. A `..` segment is
+ * refused — it would let a path escape its declared scope.
+ */
+function canonicalScopePath(raw: string): string {
+  // NFC so that two spellings of the same Unicode path cannot slip past the
+  // overlap check; control characters and NUL are never a valid path.
+  const normalized = raw.trim().normalize("NFC").replace(/\\/g, "/");
+  if (/[\u0000-\u001f\u007f]/.test(normalized)) throw new ForgeError("invalid_scope", 400, { reason: "control_character" });
+  const segments: string[] = [];
+  for (const segment of normalized.split("/")) {
+    if (!segment || segment === ".") continue;
+    if (segment === "..") throw new ForgeError("invalid_scope", 400, { segment });
+    segments.push(segment);
+  }
+  return segments.join("/");
+}
+
 /** Normalise a comma separated scope into a path set. "" means the whole repo. */
 export function parseScope(raw: string | null | undefined): string[] {
-  return (raw ?? "")
-    .split(",")
-    .map((p) => p.trim().replace(/^\.\//, "").replace(/\/+$/, ""))
-    .filter(Boolean);
+  const paths = new Set<string>();
+  for (const part of (raw ?? "").split(",")) {
+    const canonical = canonicalScopePath(part);
+    if (canonical) paths.add(canonical);
+  }
+  return [...paths];
+}
+
+/** Stored scopes are read back through the same normaliser; anything that
+ *  cannot be canonicalised is treated as the whole repo (the strictest case). */
+function scopeSet(raw: string | null | undefined): string[] {
+  try {
+    return parseScope(raw);
+  } catch {
+    return [];
+  }
 }
 
 /** Do two write scopes collide? An empty scope means "any path". */
 export function scopesOverlap(a: string, b: string): boolean {
-  const left = parseScope(a);
-  const right = parseScope(b);
+  const left = scopeSet(a);
+  const right = scopeSet(b);
   if (left.length === 0 || right.length === 0) return true;
   return left.some((p) => right.some((q) => p === q || p.startsWith(q + "/") || q.startsWith(p + "/")));
+}
+
+/** Constant-time comparison for lease fencing tokens. */
+function tokensMatch(a: string, b: string): boolean {
+  const left = Buffer.from(a, "utf8");
+  const right = Buffer.from(b, "utf8");
+  return left.length === right.length && timingSafeEqual(left, right);
 }
 
 // ── repos ────────────────────────────────────────────────────────
@@ -228,11 +267,15 @@ export async function claimTask(input: {
       });
     }
 
+    // Monotonic fence per task: every new lease is strictly newer than the
+    // last one, so a stale holder can never present an older fence.
+    const previous = await tx.lease.aggregate({ where: { taskId: task.id }, _max: { fence: true } });
     const lease = await tx.lease.create({
       data: {
         taskId: task.id,
         agentId: agent.id,
         token: crypto.randomUUID().replace(/-/g, ""),
+        fence: (previous._max.fence ?? 0) + 1,
         scope: task.scope,
         ttlSeconds: ttl,
         expiresAt: new Date(now.getTime() + ttl * 1000),
@@ -247,11 +290,13 @@ export async function claimTask(input: {
   });
 }
 
-export async function renewLease(input: { ownerId: string; leaseId: string; agentId?: string; ttlSeconds?: number }) {
+export async function renewLease(input: { ownerId: string; leaseId: string; agentId?: string; ttlSeconds?: number; leaseToken: string }) {
+  if (!input.leaseToken?.trim()) throw new ForgeError("lease_token_required", 400);
   return db.$transaction(async (tx) => {
     const lease = await tx.lease.findFirst({ where: { id: input.leaseId, task: { repo: { ownerId: input.ownerId } } } });
     if (!lease) throw new ForgeError("lease_not_found", 404);
     if (input.agentId && lease.agentId !== input.agentId) throw new ForgeError("lease_not_yours", 403);
+    if (!tokensMatch(lease.token, input.leaseToken.trim())) throw new ForgeError("lease_token_invalid", 409);
     if (lease.status !== "active") throw new ForgeError("lease_not_active", 409, { status: lease.status });
     if (lease.expiresAt.getTime() < Date.now()) throw new ForgeError("lease_expired", 409);
     const ttl = Math.min(MAX_TTL, Math.max(MIN_TTL, Math.floor(input.ttlSeconds ?? lease.ttlSeconds)));
@@ -266,11 +311,13 @@ export async function renewLease(input: { ownerId: string; leaseId: string; agen
   });
 }
 
-export async function releaseLease(input: { ownerId: string; leaseId: string; agentId?: string }) {
+export async function releaseLease(input: { ownerId: string; leaseId: string; agentId?: string; leaseToken: string }) {
+  if (!input.leaseToken?.trim()) throw new ForgeError("lease_token_required", 400);
   return db.$transaction(async (tx) => {
     const lease = await tx.lease.findFirst({ where: { id: input.leaseId, task: { repo: { ownerId: input.ownerId } } } });
     if (!lease) throw new ForgeError("lease_not_found", 404);
     if (input.agentId && lease.agentId !== input.agentId) throw new ForgeError("lease_not_yours", 403);
+    if (!tokensMatch(lease.token, input.leaseToken.trim())) throw new ForgeError("lease_token_invalid", 409);
     if (lease.status !== "active") throw new ForgeError("lease_not_active", 409, { status: lease.status });
     await tx.lease.update({ where: { id: lease.id }, data: { status: "released" } });
     const task = await tx.task.findUnique({ where: { id: lease.taskId } });
@@ -312,14 +359,22 @@ export async function listLeases(ownerId: string, status = "active") {
 
 // ── submit → commit → proof ──────────────────────────────────────
 /**
- * Submit work against a lease. Runs the gate bitmask, appends a receipt to
- * the hash chain, links it to the task, and closes the lease. A failing gate
- * still produces evidence — the task just returns to the queue.
+ * Submit work against a lease. The caller must present the fencing token it
+ * was given when the lease was claimed: a stale worker holding an older lease
+ * for the same agent identity can no longer submit against the current one.
+ * Runs the gate bitmask, appends a receipt to the hash chain, links it to the
+ * task, and closes the lease. A failing gate still produces evidence — the
+ * task just returns to the queue.
  */
 export async function submitTask(input: {
   ownerId: string;
   taskId: number;
   agentId: string;
+  leaseToken: string;
+  /** A server-executed gate run for the submitted commit. Required: a task is
+   *  only completed on a verdict the server produced itself. */
+  gateRunId?: string;
+  commit?: string;
   output: string;
   code?: string;
   model?: string;
@@ -327,24 +382,43 @@ export async function submitTask(input: {
   gates?: Partial<GateVerdict>;
 }) {
   if (!input.output?.trim()) throw new ForgeError("empty_output", 400);
+  const leaseToken = (input.leaseToken ?? "").trim();
+  if (!leaseToken) throw new ForgeError("lease_token_required", 400);
 
   return db.$transaction(async (tx) => {
     const task = await tx.task.findFirst({ where: { id: input.taskId, repo: { ownerId: input.ownerId } } });
     if (!task) throw new ForgeError("task_not_found", 404);
+    // the single active lease for the task, whoever holds it
     const lease = await tx.lease.findFirst({
-      where: { taskId: task.id, agentId: input.agentId, status: "active" },
+      where: { taskId: task.id, status: "active" },
       orderBy: { createdAt: "desc" },
     });
     if (!lease) throw new ForgeError("no_active_lease", 409);
+    if (lease.agentId !== input.agentId) throw new ForgeError("lease_not_yours", 403);
+    if (!tokensMatch(lease.token, leaseToken)) throw new ForgeError("lease_token_invalid", 409);
     if (lease.expiresAt.getTime() <= Date.now()) throw new ForgeError("lease_expired", 409);
-
+    // Independent gates. The build/test/lint verdict comes from the gate run
+    // the server executed for the submitted commit — never from the request.
+    // The remaining three bits (api stability, size, test weakening) are still
+    // declared by the agent, but they only count when the server run passed.
+    const gateRunId = (input.gateRunId ?? "").trim();
+    if (!gateRunId) throw new ForgeError("gate_run_required", 409);
+    const gateRun = await tx.gateRun.findUnique({ where: { id: gateRunId } });
+    if (!gateRun) throw new ForgeError("gate_run_not_found", 404);
+    const gateRepo = await tx.gitRepo.findUnique({ where: { id: gateRun.repoId } });
+    if (!gateRepo || gateRepo.createdById !== input.ownerId) throw new ForgeError("gate_run_not_yours", 403);
+    const claimedCommit = (input.commit ?? "").trim();
+    if (claimedCommit && claimedCommit !== gateRun.commit) {
+      throw new ForgeError("gate_commit_mismatch", 409, { claimed: claimedCommit, ran: gateRun.commit });
+    }
+    const verified = gateRun.status === "passed";
     const gates: GateVerdict = {
-      build: input.gates?.build === true,
-      testsPass: input.gates?.testsPass === true,
-      lintClean: input.gates?.lintClean === true,
-      apiStable: input.gates?.apiStable === true,
-      sizeOk: input.gates?.sizeOk === true,
-      testNotWeakened: input.gates?.testNotWeakened === true,
+      build: gateRun.build,
+      testsPass: gateRun.testsPass,
+      lintClean: gateRun.lintClean,
+      apiStable: verified && input.gates?.apiStable === true,
+      sizeOk: verified && input.gates?.sizeOk === true,
+      testNotWeakened: verified && input.gates?.testNotWeakened === true,
     };
     const bitmask = gateBitmask(gates);
     const pass = gatesPassed(gates);
@@ -358,6 +432,9 @@ export async function submitTask(input: {
       model: input.model?.trim(),
       source: input.source,
       gates,
+      fence: lease.fence,
+      gateRunId: gateRun.id,
+      policyDigest: gateRun.configDigest,
     }, tx);
 
     const submission = await tx.submission.create({
@@ -386,7 +463,7 @@ export async function submitTask(input: {
       },
     });
 
-    return { receiptId, leafHex, signature, pass, gateBitmask: bitmask, submissionId: submission.id };
+    return { receiptId, leafHex, signature, pass, gateBitmask: bitmask, submissionId: submission.id, gateRunId: gateRun.id };
   });
 }
 

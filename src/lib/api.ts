@@ -4,6 +4,13 @@ import { consumeRateLimit, RateLimitError } from "@/lib/rate-limit";
 import { ForgeError } from "@/lib/forge";
 import { authenticate, hasScope, type Principal, type Scope } from "@/lib/auth";
 
+/** Writes allowed per principal per minute. The suites drive many writes in a
+ *  few seconds, so tests raise it through AG_WRITE_RATE_LIMIT. */
+export const WRITE_RATE_LIMIT = (() => {
+  const raw = Number(process.env.AG_WRITE_RATE_LIMIT);
+  return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : 120;
+})();
+
 /** Prisma hands back BigInt columns; JSON has no BigInt. Normalise once. */
 export function jsonSafe<T>(data: T): T {
   return JSON.parse(
@@ -41,7 +48,7 @@ export async function requirePrincipal(req: Request, scope?: Scope): Promise<Pri
   if (scope && !hasScope(principal, scope)) throw new ForgeError("forbidden", 403, { required: scope });
   if (["POST", "PATCH", "PUT", "DELETE"].includes(req.method)) {
     const id = principal.kind === "session" ? principal.user.id : principal.userId ?? principal.keyId;
-    await consumeRateLimit(`write:${id}`, 120);
+    await consumeRateLimit(`write:${id}`, WRITE_RATE_LIMIT);
   }
   return principal;
 }

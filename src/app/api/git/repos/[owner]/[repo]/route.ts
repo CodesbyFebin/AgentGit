@@ -1,6 +1,7 @@
 /** GET/DELETE /api/git/repos/:owner/:repo — repository detail on disk. */
 import { db } from "@/lib/db";
 import { requireRole } from "@/lib/rbac";
+import { parseGateCommands } from "@/lib/gates";
 import { record } from "@/lib/audit";
 import { readJson, str, num } from "@/lib/api";
 import { logCommits, listTree } from "@/lib/git/store";
@@ -67,6 +68,7 @@ export async function PATCH(req: Request, { params }: Ctx) {
             ? body.protectedBranches.split(",").map((b) => b.trim()).filter(Boolean).join(",")
             : undefined,
         requiredApprovals: body.requiredApprovals !== undefined ? Math.max(0, Math.min(10, num(body.requiredApprovals, row.requiredApprovals))) : undefined,
+        gateCommands: body.gateCommands !== undefined ? JSON.stringify(parseGateCommands(body.gateCommands)) : undefined,
       },
     });
     await record({
