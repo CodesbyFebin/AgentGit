@@ -24,6 +24,12 @@ chk "sbom spec version" "$(jq -r .specVersion $W/sbom.json)" "1.5"
 chk "sbom names the application" "$(jq -r .metadata.component.name $W/sbom.json)" "agentgit"
 chk "sbom lists components" "$([ "$(jq -r '.components | length' $W/sbom.json)" -gt 50 ] && echo many)" many
 chk "every component has a purl" "$(jq -r '[.components[] | select(.purl == null)] | length' $W/sbom.json)" 0
+chk "sbom validates against the official CycloneDX 1.5 schema" "$(node scripts/validate-sbom.mjs $W/sbom.json | jq -r .valid)" true
+chk "the schema matches its pinned sha256" "$(node scripts/validate-sbom.mjs $W/sbom.json | jq -r .schemaIntegrity)" true
+jq 'del(.bomFormat)' $W/sbom.json > $W/sbom-bad.json
+chk "an invalid sbom is rejected by the schema" "$(node scripts/validate-sbom.mjs $W/sbom-bad.json | jq -r .valid)" false
+cp -r schemas/cyclonedx $W/schemas && printf ' ' >> $W/schemas/bom-1.5.schema.json
+chk "a modified schema fails its pinned checksum" "$(node scripts/validate-sbom.mjs $W/sbom.json --schema $W/schemas/bom-1.5.schema.json | jq -r .schemaIntegrity)" false
 chk "sbom has no duplicate purls" "$(jq -r '([.components[].purl] | length) == ([.components[].purl] | unique | length)' $W/sbom.json)" true
 
 # ── a receipt to attest ──────────────────────────────────────────
