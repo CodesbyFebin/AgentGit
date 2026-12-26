@@ -15,6 +15,7 @@ import path from "node:path";
 const root = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
 const require = createRequire(import.meta.url);
 const Ajv = require("ajv");
+const ajvMajor = Number(String(require("ajv/package.json").version || "8").split(".")[0]);
 
 const [sbomPath, ...rest] = process.argv.slice(2);
 if (!sbomPath) {
@@ -37,7 +38,13 @@ const schemaIntegrity = Boolean(pinned) && pinned === digest;
 const dir = path.dirname(schemaPath);
 const schema = JSON.parse(schemaBytes.toString("utf8"));
 const sbom = JSON.parse(readFileSync(sbomPath, "utf8"));
-const ajv = new Ajv({ allErrors: true, strict: false, validateFormats: false });
+// ajv 8 drops unknown formats; ajv 6 (the version in the lockfile) throws on
+// them unless told to ignore — the CycloneDX schema uses several
+const ajv = new Ajv(
+  ajvMajor >= 8
+    ? { allErrors: true, strict: false, validateFormats: false }
+    : { allErrors: true, unknownFormats: "ignore" }
+);
 // the CycloneDX schema $refs these two; both are pinned in SHA256SUMS as well
 for (const name of ["spdx.schema.json", "jsf-0.82.schema.json"]) {
   ajv.addSchema(JSON.parse(readFileSync(path.join(dir, name), "utf8")));
