@@ -42,7 +42,7 @@ for attempt in {1..45}; do
   sleep 1
 done
 
-for suite in smoke tenancy git-protocol pull-requests security rc2 rc3; do
+for suite in smoke tenancy git-protocol pull-requests security rc2 rc3 rc34; do
   if ! bash "tests/$suite.sh"; then
     cat "$work/server.log"
     exit 1
