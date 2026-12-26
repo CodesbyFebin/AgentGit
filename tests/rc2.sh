@@ -144,6 +144,14 @@ if [ "$LEVEL" = "fs" ]; then
   LIMITS=$(api $W/maint.txt -X POST $BADURL/gates)
   chk "process and file limits are set" "$(echo "$LIMITS" | jq -r .verdict.build)" true
   chk "oversized file write is refused" "$(echo "$LIMITS" | jq -r .verdict.testsPass)" false
+
+  # adversarial: only the standard descriptors are inherited
+  api $JAR -X PATCH -d '{"gateCommands":{"build":"test $(ls /proc/self/fd | wc -l) -le 8 && node -p 1","tests":"node -p 1","lint":"true"}}' $BASE/api/git/repos/$OWNER/$GREPO > /dev/null
+  chk "no inherited descriptors beyond stdio" "$(api $W/maint.txt -X POST $BADURL/gates | jq -r .verdict.build)" true
+
+  # adversarial: /proc is the sandbox's own PID namespace
+  api $JAR -X PATCH -d '{"gateCommands":{"build":"grep -q bash /proc/1/comm && node -p 1","tests":"node -p 1","lint":"true"}}' $BASE/api/git/repos/$OWNER/$GREPO > /dev/null
+  chk "/proc belongs to the sandbox pid namespace" "$(api $W/maint.txt -X POST $BADURL/gates | jq -r .verdict.build)" true
 fi
 api $JAR -X PATCH -d "{\"gateCommands\":$FAILING}" $BASE/api/git/repos/$OWNER/$GREPO > /dev/null
 BRUN=$(api $W/maint.txt -X POST $BADURL/gates)
